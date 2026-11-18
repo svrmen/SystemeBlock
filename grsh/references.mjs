@@ -1,0 +1,18 @@
+import {ARTICLE_INDEX} from './article-index.mjs';
+export function article(d){
+ if(d.frame.startsWith('CCB')){
+ const level={36:'F',50:'N',100:'S',150:'L'}[d.icu??50],trip={'TM-D':'L','SystemeLogic 2.2':'22L','SystemeLogic 2.3':'23L','SystemeLogic 5.2E':'52E','SystemeLogic 5.3E':'53E'}[d.trip];
+ const base=`SPC${d.frame.slice(3)}${level}${String(d.tripRating).padStart(3,'0')}${trip}${d.poles}DF`;
+ const code=d.kind==='switch'?null:([base+'C',base].find(s=>ARTICLE_INDEX[s]));
+ return code?{code,...ARTICLE_INDEX[code],included:'Аппарат в сборе с расцепителем',baseMount:'fixed'}:null;
+ }
+ if(d.frame.startsWith('ACB')){
+ const frame={ACB1:'16',ACB2:'40',ACB3:'63'}[d.frame],current={400:'04',630:'06',800:'08',1000:'10',1250:'12',1600:'16',2000:'20',2500:'25',3200:'32',4000:'40',5000:'50',6300:'63'}[d.rating];const cap=d.kind==='switch'?(d.frame==='ACB1'?'NA':'HA'):(d.frame==='ACB1'?'N':'H'),trip=d.kind==='switch'?'':{'SystemeLogic 6.0E':'E','SystemeLogic 6.0H':'H','SystemeLogic X':'X'}[d.trip],contacts=d.frame==='ACB1'?(trip==='X'?3:4):8,connection=d.connection||(d.rating===6300?'V':'H');
+ const code=`SPA${frame}${cap}${current}${d.poles}${d.mount==='drawout'?'D':'F'}${connection}NN5${contacts}${trip}`;
+ const found=[code+'RU',code].find(s=>ARTICLE_INDEX[s]);return found?{code:found,...ARTICLE_INDEX[found],included:`MCH + XF 230 В AC; MX 230 В AC; ${contacts}CO; MN не установлен`,contacts}:null;
+ }return null;
+}
+export function accessoryRows(d){const r=[],add=(code,name,qty=1)=>r.push({ref:code&&ARTICLE_INDEX[code]?code:'Уточнить',name:d.name+' · '+name,qty,unit:'шт',source:ARTICLE_INDEX[code]?.source||'Проверить применимость'});if(d.frame.startsWith('ACB'))return r;const small=Number(d.frame.slice(3))<=250,suffix=small?'01-02':'04-06';if(d.motor){const code=small&&d.mount!=='fixed'?null:`SPC-MA2-${suffix}`;add(code,'Мотор-редуктор 230 В AC / 220 В DC')}
+ if(d.mx)add('SPC-MXA2-01-06','MX 220 В AC');if(d.mn)add('SPC-MNA2-01-06','MN 220 В AC');if(d.of)add('SPC-OFSD-01-06','Контакт OF',d.of);if(d.sd)add('SPC-OFSD-01-06','Контакт SD');if(d.sde){add('SPC-OFSD-01-06','Контакт SDE');if(d.trip==='TM-D'||d.trip.includes('2.'))add('SPC-SDE-A','Адаптер SDE')}
+ if(d.mount!=='fixed')add(`SPC-${d.mount==='plug'?'PIK':'DOK'}${d.poles}-${suffix}`,'Комплект '+(d.mount==='plug'?'втычного':'выдвижного')+' исполнения');return r;
+}
