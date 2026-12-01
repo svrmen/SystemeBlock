@@ -1,6 +1,41 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>НКУ · Проектирование SystemeBlock</title><link rel="stylesheet" href="style.css"><script type="importmap">{"imports":{"three":"./vendor/three/build/three.module.js","three/addons/":"./vendor/three/examples/jsm/"}}</script></head><body>
-<aside class="rail"><div class="brand"><span class="brand-mark">Н</span><div>НКУ<span>ИНЖЕНЕРНЫЙ КОНФИГУРАТОР</span></div></div><div class="rail-caption">ПРОЕКТИРОВАНИЕ</div><nav id="navigation"><button data-view="scheme" class="active"><b>01</b> Электрическая схема</button><button data-view="layout"><b>02</b> Компоновка НКУ</button><button data-view="bus"><b>03</b> Шины и соединения</button><button data-view="bom"><b>04</b> Спецификации</button><button data-view="3d"><b>05</b> Объёмная модель</button></nav><div class="rail-bottom"><span class="live-dot"></span> Публичная демонстрация<div>SystemeBlock · 0,4 кВ<br>Новый движок · 0.2</div><button id="sourcesButton">Источники и проверки ↗</button></div></aside>
-<div class="workspace"><header><div><div class="eyebrow">РАБОЧИЙ ПРОЕКТ</div><input id="projectName" value="Новый проект НКУ" aria-label="Название проекта"></div><div class="file-actions"><span id="saveStatus">Не сохранён</span><button id="undo" title="Отменить изменение">↶</button><button id="open">Открыть</button><button id="save" class="primary">Сохранить проект</button></div></header>
-<div class="heading"><div><h1 id="viewTitle">Электрическая схема</h1><p id="viewSubtitle">Определите структуру питания и добавьте аппараты.</p></div><button id="settingsButton">Параметры проекта</button></div>
-<div id="toolbar" class="toolbar"></div><main><section id="surface" class="surface"></section><aside id="inspector" class="inspector"></aside></main><footer><span id="totals"></span><span id="checkStatus"></span></footer></div>
-<dialog id="editor"><form id="editorForm"><div class="dialog-head"><div><div class="eyebrow" id="dialogCaption">АППАРАТ</div><h2 id="dialogTitle">Параметры</h2></div><button type="button" id="closeDialog" class="icon">×</button></div><div id="dialogBody"></div><div class="dialog-actions"><button type="button" id="deleteDevice" class="danger">Удалить аппарат</button><span></span><button type="button" id="cancelDialog">Отмена</button><button type="submit" class="primary">Применить</button></div></form></dialog><input id="file" type="file" accept=".json,.nku" hidden><div id="toast" role="status"></div><script type="module">if(!localStorage.getItem('nku-grsh-public-v1')){try{const r=await fetch('./examples/demo.json');if(r.ok)localStorage.setItem('nku-grsh-public-v1',JSON.stringify(await r.json()));}catch{}}await import('./app.mjs');</script></body></html>
+<!doctype html>
+<html lang="ru">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>Конфигуратор НКУ · Выбор версии</title>
+ <style>
+  * { box-sizing: border-box }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #eef3f6; color: #173446; font: 16px/1.5 system-ui, sans-serif }
+  main { width: min(100%, 800px); padding: clamp(24px, 6vw, 48px); background: white; border: 1px solid #d5e0e6; border-radius: 20px; box-shadow: 0 12px 36px #19374612 }
+  .brand { display: flex; align-items: center; gap: 12px; color: #17665b; font-size: 15px; font-weight: 650 }
+  .mark { width: 36px; height: 36px; display: grid; place-items: center; color: white; background: #007a68; border-radius: 8px; font-size: 18px }
+  h1 { font-size: clamp(28px, 5vw, 40px); line-height: 1.15; margin: 18px 0 24px; letter-spacing: -.02em }
+  .versions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px }
+  .version { display: flex; flex-direction: column; min-height: 140px; padding: 20px; border: 1px solid #cfdbe1; border-radius: 12px; color: inherit; text-decoration: none }
+  .version:hover { border-color: #007a68; background: #f2f8f6 }
+  .version:focus-visible { outline: 2px solid #007a68; outline-offset: 3px }
+  .title { color: #12594d; font-size: 19px; font-weight: 680 }
+  .detail { margin-top: 6px; color: #496476; font-size: 14px }
+  .action { margin-top: auto; padding-top: 12px; font-weight: 650; color: #007060 }
+ </style>
+</head>
+<body>
+ <main>
+  <div class="brand"><span class="mark" aria-hidden="true">Н</span>Конфигуратор НКУ</div>
+  <h1>Выберите версию</h1>
+  <div class="versions">
+   <a class="version" href="./standard.html">
+    <span class="title">Стандартная версия</span>
+    <span class="detail">Схема, компоновка, 3D и спецификации</span>
+    <span class="action">Открыть <span aria-hidden="true">→</span></span>
+   </a>
+   <a class="version" href="https://nku-expanded.fuzzy-peach-4754.chatgpt.site/">
+    <span class="title">Расширенная версия</span>
+    <span class="detail">Опросный лист DWG и модульные автоматы</span>
+    <span class="action">Войти по паролю <span aria-hidden="true">→</span></span>
+   </a>
+  </div>
+ </main>
+</body>
+</html>
