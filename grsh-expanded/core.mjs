@@ -475,14 +475,12 @@ for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)c
    points.push([last.right,last.y]);
    addPath('HBB-'+section+(part?'-'+part:''),points,bus,'main',{section});
    for(const anchor of anchors){
-    const {column,device:d,pos,y,x,level,terminalLevel}=anchor;
+    const {column,device:d,pos,y,x,level}=anchor;
     if(column.role==='feeder'&&!isStandaloneAcb(p,column))continue;
-    const sign=terminalLevel==='top'?1:-1,terminal=pos.y+sign*pos.size[1]/2;
+    const terminal=pos.y+(level==='top'?1:-1)*pos.size[1]/2;
     const extra={section,poles:d.poles,review:true};
     if(column.role==='tie'){
-     const turn=level===terminalLevel?y:terminal+sign*(bus.rows===2?180:90);
-     const path=[[pos.x,terminal],[pos.x,turn],[x,turn]];
-     if(turn!==y)path.push([x,y]);
+     const path=[[pos.x,terminal],[pos.x,y],[x,y]];
      const points=section===1?path.reverse():path;
      addPath((section===1?'TIE-IN-':'TIE-OUT-')+d.id,points,bus,'connection',extra);
     }else{

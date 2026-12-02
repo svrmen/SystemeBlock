@@ -71,9 +71,9 @@ export function planMainBuses(p,sections,devices,main){
   for(const [index,column] of p.columns.entries()){
    const device=devices.get(column.id);
    if(!device||(column.role!=='tie'&&column.section!==section))continue;
-   const tieTerminal=(section===1)!==flipped?'top':'bottom';
-   const level=column.role==='tie'?(neighbors[section-1]??tieTerminal):levelFor(column,device);
-   nodes.push({column,device,level,index,terminalLevel:column.role==='tie'?tieTerminal:level});
+   // The two sections terminate on opposite banks, even when both arrive at the same height.
+   const level=column.role==='tie'?((section===1)!==flipped?'top':'bottom'):levelFor(column,device);
+   nodes.push({column,device,level,index});
   }
   for(const [index,node] of nodes.entries()){
    if(!index)continue;
@@ -83,7 +83,9 @@ export function planMainBuses(p,sections,devices,main){
     !(right.distributionSide==='left'&&right.busLeft>=minimum&&(p.settings.order==='edges'||section===2)));
    const facing=preferLeft?[[left,'right'],[right,'left']]:[[right,'left'],[left,'right']];
    const available=p.columns.slice(previous.index+1,node.index).flatMap(c=>[[c,'left'],[c,'right']]);
-   const candidates=[...facing,...available].sort(([a,sa],[b,sb])=>
+   const candidates=[...facing,...available];
+   // Reserve the facing compartment at the tie before trying a neighboring cell.
+   if(left.role!=='tie'&&right.role!=='tie')candidates.sort(([a,sa],[b,sb])=>
     Number(b[busField(sb)]>=minimum)-Number(a[busField(sa)]>=minimum));
    let rise;
    for(const [column,side] of candidates){
