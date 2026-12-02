@@ -64,6 +64,12 @@ export function svg(g) {
   const alignment=s.centered?' text-anchor="middle" dominant-baseline="central"':'';
   return `<text ${attrs} x="${s.x}" y="${s.y}" font-size="${s.size}"${alignment}>${escape(s.text)}</text>`;
  });
+ if(g.columnGrip){
+  for(const column of g.columnGroups){
+   const label=`Переместить раму «${g.objectLabels.get(column.id)}»`;
+   elements.push(`<rect class="s-COLUMN_GRIP" data-object="${escape(column.id)}" tabindex="0" role="button" aria-label="${escape(label)}" x="${column.x+2}" y="${g.columnGrip.top}" width="${column.width-4}" height="55"><title>${escape(label)}. Потяните за кромку или нажмите ← / →.</title></rect>`);
+  }
+ }
  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${g.width} ${g.height}" role="img" aria-label="Инженерный чертёж">${elements.join('')}</svg>`;
 }
 function drawingEntities(g) {

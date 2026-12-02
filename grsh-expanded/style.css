@@ -68,4 +68,9 @@ svg .s-CUTAWAY{fill:white;stroke:none}svg .s-MOUNT{fill:#c9cecb;stroke:#68736e;s
 .layout-drawing .s-HIT { cursor: move; }
 .layout-drawing .s-COLUMN_HIT { fill: transparent; stroke: none; cursor: pointer; }
 .layout-drawing .s-COLUMN_HIT:hover, .layout-drawing .s-COLUMN_HIT:focus { fill: #087e7410; }
+.layout-drawing .s-COLUMN_GRIP { fill: transparent; cursor: grab; touch-action: none; }
+.layout-drawing .s-COLUMN_GRIP:hover, .layout-drawing .s-COLUMN_GRIP:focus-visible { fill: #00b39c65; outline: none; }
+.layout-drawing .column-drop-guide { pointer-events: none; stroke: #008477; stroke-width: 3px; vector-effect: non-scaling-stroke; }
+.layout-drawing .column-drop-guide[visibility="hidden"] { display: none; }
+.layout-drawing.is-reordering, .layout-drawing.is-reordering * { cursor: grabbing !important; }
 .layout-drawing .s-HIT:hover, .layout-drawing .s-HIT:focus { fill: #08a38b33; stroke: #087e74; stroke-width: 4; }

@@ -1,3 +1,5 @@
+import {busStripZ} from './cabinet-routing.mjs';
+
 // Visual terminal adapters. Their manufacturing dimensions require mounting drawings.
 export function ccbConnectionSolids(id,points,b,poses,poles){
  const terminals=poses.filter(q=>q.d.frame.startsWith('CCB'));
@@ -5,7 +7,7 @@ export function ccbConnectionSolids(id,points,b,poses,poles){
  if(!points.some(terminalAt))return null;
  const out=[];
  for(let phase=0;phase<poles;phase++){
-  const shift=(phase-(poles-1)/2)*35,mainZ=Math.max(190,90+phase*125);
+  const shift=(phase-(poles-1)/2)*35,mainZ=busStripZ(phase);
   for(let j=1;j<points.length;j++){
    const a=points[j-1],v=points[j],at=terminalAt(a),vt=terminalAt(v),terminal=at||vt;
    if(terminal&&a[0]===v[0]){

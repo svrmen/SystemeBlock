@@ -13,9 +13,15 @@ export function article(d){
  return code?{code,...ARTICLE_INDEX[code],included:'Аппарат в сборе с расцепителем',baseMount:'fixed'}:null;
  }
  if(d.frame.startsWith('ACB')){
- const frame={ACB1:'16',ACB2:'40',ACB3:'63'}[d.frame],current={400:'04',630:'06',800:'08',1000:'10',1250:'12',1600:'16',2000:'20',2500:'25',3200:'32',4000:'40',5000:'50',6300:'63'}[d.rating];const cap=d.kind==='switch'?(d.frame==='ACB1'?'NA':'HA'):(d.frame==='ACB1'?'N':'H'),trip=d.kind==='switch'?'':{'SystemeLogic 6.0E':'E','SystemeLogic 6.0H':'H','SystemeLogic X':'X'}[d.trip],contacts=d.frame==='ACB1'?(trip==='X'?3:4):8,connection=d.connection||(d.rating===6300?'V':'H');
- const code=`SPA${frame}${cap}${current}${d.poles}${d.mount==='drawout'?'D':'F'}${connection}NN5${contacts}${trip}`;
- const found=[code+'RU',code].find(s=>ARTICLE_INDEX[s]);return found?{code:found,...ARTICLE_INDEX[found],included:`MCH + XF 230 В AC; MX 230 В AC; ${contacts}CO; MN не установлен`,contacts}:null;
+ const frame={ACB1:'16',ACB2:'40',ACB3:'63'}[d.frame],current={400:'04',630:'06',800:'08',1000:'10',1250:'12',1600:'16',2000:'20',2500:'25',3200:'32',4000:'40',5000:'50',6300:'63'}[d.rating];
+ const cap=d.kind==='switch'?(d.frame==='ACB1'?'NA':'HA'):(d.frame==='ACB1'?'N':'H');
+ const trip=d.kind==='switch'?'':{'SystemeLogic 6.0E':'E','SystemeLogic 6.0H':'H','SystemeLogic X':'X'}[d.trip];
+ const contacts=d.frame==='ACB1'?(trip==='X'?3:4):8;
+ for(const connection of (d.rating===6300?['V','H']:['H','V'])){
+  const code=`SPA${frame}${cap}${current}${d.poles}${d.mount==='drawout'?'D':'F'}${connection}NN5${contacts}${trip}`;
+  const found=[code+'RU',code].find(s=>ARTICLE_INDEX[s]);
+  if(found)return {code:found,...ARTICLE_INDEX[found],connection,included:`В комплекте MCH и XF 230 В AC, MX 230 В AC, ${contacts}CO`,contacts};
+ }
  }return null;
 }
 export function tripNominals(d) {

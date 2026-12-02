@@ -1,5 +1,5 @@
+import {mainFrameX} from './cabinet-routing.mjs';
 // Experimental room arrangement; does not change engineering layout, BOM or DXF.
-const width=c=>c.busLeft+c.width+c.busRight+c.cable;
 export function opposedPreview(p,g,aisle=1500){
  const sorted=[...p.columns].sort((a,b)=>a.x-b.x),second=sorted.find(c=>c.section===2),tie=p.devices.find(d=>d.role==='tie'),source=sorted.find(c=>c.devices.includes(tie?.id));
  if(!second||!source)throw Error('Для встречной компоновки нужны две секции и секционный аппарат.');
@@ -18,7 +18,7 @@ export function opposedPreview(p,g,aisle=1500){
  // Only the outgoing connection from the tie may cross the aisle.
  if(crossings.some(b=>b.section!==2||!['HBB-2','TIE-OUT-'+tie.id].includes(b.id)))throw Error('Эта ручная трассировка пока не поддерживается тестовым видом.');
  const receive=sorted.find(c=>c.section===2&&c.role==='incoming')||second;
- const exitX=source.x+source.busLeft+source.width/2,entryX=receive.x+receive.busLeft+receive.width/2;
+ const exitX=mainFrameX(source)+source.width/2,entryX=mainFrameX(receive)+receive.width/2;
  const topY=2125,bridgeY=2800,shaftZ=Math.min(g.depth-150,Math.max(350,g.depth*.65));
  const sourceTop=transform(1,exitX,topY,shaftZ),receiveTop=transform(2,entryX,topY,shaftZ);
  const path=[sourceTop,[sourceTop[0],bridgeY,sourceTop[2]],[sourceTop[0],bridgeY,gap/2],[receiveTop[0],bridgeY,gap/2],[receiveTop[0],bridgeY,receiveTop[2]],receiveTop];

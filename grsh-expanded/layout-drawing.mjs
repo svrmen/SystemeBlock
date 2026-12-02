@@ -201,6 +201,7 @@ export function cabinetProjection(p,model,mode,createDrawing) {
  g.layout=true;
  g.objectLabels=new Map([...p.columns.map(c=>[c.id,columnLabel(p,c)]),...p.devices.map(d=>[d.id,d.name])]);
  g.columnGroups=p.columns.map(c=>({id:c.id,ids:[c.id,...c.devices],x:left+c.x,width:columnWidth(c)}));
+ g.columnGrip={top:front?top:planY,bottom:front?top+model.height:planY+model.depth,left};
  const devices=model.solids.filter(b=>b.category==='device');
  if (front) frontView(g,p,model,devices,mode);
  if (plan) planView(g,p,model,devices,planY);

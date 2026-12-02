@@ -1,0 +1,104 @@
+export const compartmentChoices={busLeft:[0,200,400],busRight:[0,200,400],cableLeft:[0,400],cable:[0,400]};
+
+export const mainFrameX=c=>c.x+(c.cableLeft??0)+c.busLeft;
+export const columnWidth=c=>(c.cableLeft??0)+c.busLeft+c.width+c.busRight+c.cable;
+export const frameParts=c=>[[c.cableLeft??0,'cable'],[c.busLeft,'bus'],[c.width,'main'],[c.busRight,'bus'],[c.cable,'cable']];
+export const busStripZ=(phase,strip=0)=>190+phase*100+strip*10;
+const busField=side=>side==='left'?'busLeft':'busRight';
+
+export function busCompartmentX(c,side){
+ const width=c[busField(side)];
+ return width>0 ? (side==='left'?mainFrameX(c)-width/2:mainFrameX(c)+c.width+width/2) : null;
+}
+
+export function riserPosition(p,riser){
+ const host=riser&&p.columns.find(c=>c.id===riser.columnId);
+ return host?busCompartmentX(host,riser.side):null;
+}
+
+export function reserveBus(c,side,width){
+ const field=busField(side);
+ const limit=c.compartments?.[field];
+ if (limit!==undefined&&limit<width) return null;
+ c[field]=Math.max(c[field],width);
+ return {columnId:c.id,side};
+}
+
+export function cableCompartmentX(c){
+ if (c.cable) return columnWidth(c)+c.x-c.cable/2+20;
+ return c.cableLeft ? c.x+c.cableLeft/2 : null;
+}
+
+export function prepareCompartments(p,distributionColumns){
+ const problems=[];
+ for(const c of p.columns){
+  const manual=c.compartments??{};
+  const distribution=distributionColumns.has(c.id);
+  c.busLeft=manual.busLeft??(distribution?200:0);
+  c.busRight=manual.busRight??0;
+  c.cableLeft=manual.cableLeft??0;
+  c.cable=manual.cable??(distribution&&p.settings.service==='front'&&!c.cableLeft?400:0);
+  delete c.riser;
+  delete c.transferRiser;
+  delete c.extraRiser;
+  delete c.distributionSide;
+  if(distribution){
+   const slot=c.busLeft?reserveBus(c,'left',200):reserveBus(c,'right',200);
+   if(slot)c.distributionSide=slot.side;
+   else if(c.devices.length)problems.push(`${c.id} · Для распределительных шин нужен шинный отсек слева или справа.`);
+  }
+ }
+ return problems;
+}
+
+// Transitions belong to the gap between the two cells that require different levels.
+export function planMainBuses(p,sections,devices,main){
+ const plans=[];
+ const problems=[];
+ const minimum=main?.rows===2?400:200;
+ const mainLevel=p.settings.mainPosition;
+ const loadLevel=side=>side==='top'?'bottom':'top';
+ const levelFor=(column,device)=>column.role==='incoming'?loadLevel(device.supply)
+  :device.frame.startsWith('ACB')?loadLevel(device.outlet):mainLevel;
+ const tie=p.columns.findIndex(c=>c.role==='tie'&&devices.get(c.id));
+ const left=tie<0?null:p.columns.slice(0,tie).findLast(c=>c.section===1&&devices.get(c.id));
+ const right=tie<0?null:p.columns.slice(tie+1).find(c=>c.section===2&&devices.get(c.id));
+ const neighbors=[left,right].map(c=>c?levelFor(c,devices.get(c.id)):null);
+ const flipped=Number(neighbors[0]==='bottom')+Number(neighbors[1]==='top')>
+  Number(neighbors[0]==='top')+Number(neighbors[1]==='bottom');
+ for(const section of sections){
+  const nodes=[];
+  for(const [index,column] of p.columns.entries()){
+   const device=devices.get(column.id);
+   if(!device||(column.role!=='tie'&&column.section!==section))continue;
+   const tieTerminal=(section===1)!==flipped?'top':'bottom';
+   const level=column.role==='tie'?(neighbors[section-1]??tieTerminal):levelFor(column,device);
+   nodes.push({column,device,level,index,terminalLevel:column.role==='tie'?tieTerminal:level});
+  }
+  for(const [index,node] of nodes.entries()){
+   if(!index)continue;
+   const previous=nodes[index-1],left=previous.column,right=node.column;
+   if(previous.level===node.level)continue;
+   const preferLeft=left.role==='tie'||(right.role!=='tie'&&left.role==='incoming'&&
+    !(right.distributionSide==='left'&&right.busLeft>=minimum&&(p.settings.order==='edges'||section===2)));
+   const facing=preferLeft?[[left,'right'],[right,'left']]:[[right,'left'],[left,'right']];
+   const available=p.columns.slice(previous.index+1,node.index).flatMap(c=>[[c,'left'],[c,'right']]);
+   const candidates=[...facing,...available].sort(([a,sa],[b,sb])=>
+    Number(b[busField(sb)]>=minimum)-Number(a[busField(sa)]>=minimum));
+   let rise;
+   for(const [column,side] of candidates){
+    rise=reserveBus(column,side,minimum);
+    if(rise)break;
+   }
+   if(!rise){
+    problems.push(`Секция ${section} · Между рамами ${left.id} и ${right.id} нужен шинный отсек ${minimum} мм.`);
+    continue;
+   }
+   node.rise=rise;
+   const owner=right.role==='tie'?right:left.role==='tie'?left:left.role==='incoming'?left:right.role==='incoming'?right:null;
+   if(owner&&!owner.riser)owner.riser={...rise,shared:rise.columnId!==owner.id};
+  }
+  if(nodes.length)plans.push({section,nodes});
+ }
+ return {plans,problems};
+}

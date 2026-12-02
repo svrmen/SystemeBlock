@@ -37,7 +37,7 @@ export const busLabel=b=>b?`${b.rows>1?b.rows+' ряда × ':''}${b.count} × $
 export const FAMILIES={
  ACB1:{family:'ACB',ratings:[400,630,800,1000,1250,1600],trips:['SystemeLogic 6.0E','SystemeLogic 6.0H','SystemeLogic X'],mounts:['fixed','drawout'],size:[288,322,334.7],model:'ACB1',source:'ACB 2026, PDF 10; размер по STEP 3P'},
  ACB2:{family:'ACB',ratings:[800,1000,1250,1600,2000,2500,3200,4000],trips:['SystemeLogic 6.0E','SystemeLogic 6.0H','SystemeLogic X'],mounts:['fixed','drawout'],size:[500,500,450],model:null,source:'ACB 2026, PDF 10; геометрия ожидает повторного импорта'},
- ACB3:{family:'ACB',ratings:[4000,5000,6300],trips:['SystemeLogic 6.0E','SystemeLogic 6.0H','SystemeLogic X'],mounts:['fixed','drawout'],size:[786,480.1,430.3],model:'ACB3',source:'ACB 2026, PDF 10; размер по STEP 3P'},
+ ACB3:{family:'ACB',ratings:[4000,5000,6300],trips:['SystemeLogic 6.0H'],mounts:['fixed','drawout'],size:[786,480.1,430.3],model:'ACB3',source:'ACB 2026, стр. 76 · размер по STEP 3P'},
  CCB100:{family:'CCB',ratings:[16,25,32,40,50,63,80,100],trips:['TM-D','SystemeLogic 2.2','SystemeLogic 5.2E'],mounts:['fixed','plug','drawout'],size:[105,161,125],model:null},
  CCB160:{family:'CCB',ratings:[125,160],trips:['TM-D','SystemeLogic 2.2','SystemeLogic 5.2E'],mounts:['fixed','plug','drawout'],size:[105,161,125],model:null},
  CCB250:{family:'CCB',ratings:[200,250],trips:['TM-D','SystemeLogic 2.2','SystemeLogic 5.2E'],mounts:['fixed','plug','drawout'],size:[105,161,125],model:'CCB250'},
