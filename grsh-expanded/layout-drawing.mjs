@@ -1,9 +1,12 @@
 import {columnLabel,columnWidth} from './core.mjs';
+import {frameParts} from './cabinet-routing.mjs';
+import {inputEntryName} from './power-source.mjs';
 
 const left=150;
 const top=185;
 
 function horizontalDimension(g,x,width,edge,y,label) {
+ g.dimensions.push({from:[x,edge],to:[x+width,edge],at:[x+width/2,y],axis:'_Horizontal'});
  for (const at of [x,x+width]) {
   g.line(at,edge,at,y+20,'DIM_LINE');
   g.line(at-10,y+10,at+10,y-10,'DIM_TICK');
@@ -14,6 +17,7 @@ function horizontalDimension(g,x,width,edge,y,label) {
 
 function verticalDimension(g,right,y,height) {
  const x=right+76;
+ g.dimensions.push({from:[right,y],to:[right,y+height],at:[x,y+height/2],axis:'_Vertical'});
  for (const at of [y,y+height]) {
   g.line(right,at,x+21,at,'DIM_LINE');
   g.line(x-10,at+10,x+10,at-10,'DIM_TICK');
@@ -93,6 +97,7 @@ function projectedServices(g,p,model,y,plan) {
 
 function frontView(g,p,model,devices,mode) {
  const bottom=top+model.height,right=left+model.width,inside=mode==='internal';
+ const busways=new Set(p.devices.filter(d=>d.role==='incoming'&&d.inputLink==='busway').map(d=>d.id));
  g.frontBounds={left,top,bottom};
  g.text(left,65,inside?'Внутренний вид':'Фасад',56,'TITLE');
  for (const c of p.columns) {
@@ -129,8 +134,19 @@ function frontView(g,p,model,devices,mode) {
    g.rect(x,y,b.w,b.h,layer,id);
    if (!b.blank) doorHardware(g,x,y,b.w,b.h,id);
   }
-  if (!inside&&b.category==='cable'&&y<top) g.rect(x,y,b.w,top-y,'ENTRY',id);
-  if (!inside&&b.category==='cable'&&y+b.h>bottom) g.rect(x,bottom,b.w,y+b.h-bottom,'ENTRY',id);
+  if (!inside&&b.category==='cable'&&!busways.has(id)&&y<top) g.rect(x,y,b.w,top-y,'ENTRY',id);
+  if (!inside&&b.category==='cable'&&!busways.has(id)&&y+b.h>bottom) g.rect(x,bottom,b.w,y+b.h-bottom,'ENTRY',id);
+ }
+ for(const d of p.devices.filter(d=>d.role==='incoming'&&d.inputLink)){
+  const body=devices.find(b=>b.id===d.id);
+  if(!body)continue;
+  const down=d.supply==='bottom',x=left+body.x,y=down?bottom:top-52;
+  if(busways.has(d.id)){
+   g.rect(x-63,y,126,52,'ENTRY');
+   g.line(x-54,y+10,x+54,y+42,'DEVICE_EDGE');
+   g.line(x+54,y+10,x-54,y+42,'DEVICE_EDGE');
+  }
+  g.text(x+79,y+31,inputEntryName(d),24,'COLUMN_TEXT');
  }
  for (const c of p.columns) g.rect(left+c.x,top,columnWidth(c),model.height,'COLUMN_HIT',c.id);
  for (const b of model.solids) {
@@ -158,7 +174,14 @@ function frontView(g,p,model,devices,mode) {
    g.text(cx+56,cy+10,p.devices.find(d=>d.id===b.deviceId)?.name,34,'APPARATUS_MARK',b.deviceId);
   }
  }
- for (const c of p.columns) horizontalDimension(g,left+c.x,columnWidth(c),bottom,bottom+88,columnWidth(c));
+ for (const c of p.columns) {
+  let x=left+c.x;
+  for (const [width] of frameParts(c)) {
+   if(!width)continue;
+   horizontalDimension(g,x,width,bottom,bottom+88,width);
+   x+=width;
+  }
+ }
  horizontalDimension(g,left,model.width,bottom+88,bottom+168,model.width);
  verticalDimension(g,right,top,model.height);
 }
@@ -199,6 +222,7 @@ export function cabinetProjection(p,model,mode,createDrawing) {
  const height=plan?planY+model.depth+130:top+model.height+244;
  const g=createDrawing(left+Math.max(model.width,1000)+280,height);
  g.layout=true;
+ g.dimensions=[];
  g.objectLabels=new Map([...p.columns.map(c=>[c.id,columnLabel(p,c)]),...p.devices.map(d=>[d.id,d.name])]);
  g.columnGroups=p.columns.map(c=>({id:c.id,ids:[c.id,...c.devices],x:left+c.x,width:columnWidth(c)}));
  g.columnGrip={top:front?top:planY,bottom:front?top+model.height:planY+model.depth,left};

@@ -23,6 +23,8 @@ svg .s-CUTAWAY{fill:white;stroke:none}svg .s-MOUNT{fill:#c9cecb;stroke:#68736e;s
 .survey-drawing .s-SHEET_GRID { stroke: #a3b3bc; stroke-width: 1; }
 .survey-drawing .s-SHEET_BORDER { stroke: #526b7a; stroke-width: 1.5; }
 .survey-drawing .s-BUS { stroke: #087e74; stroke-width: 3; }
+svg .s-AVR_SIGNAL { stroke: #077e73; stroke-width: 1.4; }
+svg .s-AVR_PLC { fill: #e8f4f1; stroke: #077e73; stroke-width: 1.5; }
 .survey-drawing .s-HIT:hover { fill: #087e7410; stroke: #087e7440; }
 .table .bom-positions { max-width: 260px; overflow-wrap: anywhere; }
 

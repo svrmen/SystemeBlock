@@ -1,8 +1,9 @@
 import {sections} from './core.mjs';
 import {mountLabel} from './catalog.mjs';
-import {article} from './references.mjs';
+import {article,breakingCapacity} from './references.mjs';
 import {isModular,modularReference} from './modular.mjs';
-import {drawing, symbol} from './drawing.mjs';
+import {avrControllerName,breakerLabels,conductorMarks,drawing,sourceLead,symbol,tieHalfLength,transformerSymbol} from './drawing.mjs';
+import {inputEntryName} from './power-source.mjs';
 
 export const surveyFields = [
  ['voltage', 'Номинальное рабочее напряжение, В', 'number'],
@@ -27,8 +28,9 @@ export const surveyDefaults = {voltage:400};
 const surveyPageNames = ['Параметры НКУ', 'Опросная схема и характеристики'];
 const margin = 26;
 const leftColumn = 336;
-const feederColumn = 176;
+const apparatusWidthMm = 370;
 const rowHeight = 29;
+const deviceLabelSpacing = 15;
 
 function sheetText(value) {
  // Keep text on one line in the form; the drawing wraps long values inside each cell.
@@ -64,6 +66,18 @@ function cellText(g, value, x, y, width, row=rowHeight, size=13, layer='TEXT', i
  wrappedText(g,value,x+width/2,y,width-16,row,size,layer,id,true);
 }
 
+function fittedText(g,value,x,y,width,size,layer,id,centered=false){
+ const text=sheetText(value);
+ if(!text)return;
+ const estimate=[...text].length*size*.66;
+ g.text(x,y,text,size,layer,id,centered,Math.min(1,width/estimate));
+}
+
+function deviceLabels(g,d,x,y,width,centered=false){
+ breakerLabels(d,{separateRating:true}).forEach((value,i)=>
+  fittedText(g,value,x,y+i*deviceLabelSpacing,width,10,'TEXT',d.id,centered));
+}
+
 export function surveyParameterRows(p) {
  const s=p.settings;
  const v={...surveyDefaults,...p.survey};
@@ -81,7 +95,7 @@ export function surveyParameterRows(p) {
   ['Вводы / секции',`${p.devices.filter(d=>d.role==='incoming').length} / ${sections(p).length}`],
   ['Расположение сборных шин',s.mainPosition==='bottom'?'Снизу':'Сверху'],
   ['Оперативное питание',v.control],
-  ['Автоматический ввод резерва',s.avr?(sheetText(v.avrType)||'Предусмотрен'):'Нет'],
+  ['Автоматический ввод резерва',s.avr?avrControllerName(p):'Нет'],
   ...surveyFields.slice(6).map(([key,label])=>[label,v[key]]),
   ['Глубина шкафа, мм',s.depth],
  ];
@@ -143,7 +157,7 @@ function deviceRows(p) {
   ['Номер панели / обозначение фидера',d=>`${panels.get(d.columnId)||'—'} / ${d.name}`],
   ['Тип выключателя',d=>modularReference(d)?.label??d.frame],
   ['Монтажное исполнение',d=>isModular(d)?'DIN-рейка':mountLabel[d.mount]],
-  ['Полюсов',d=>d.poles],
+  ['Полюсов',d=>modularReference(d)?.poleLabel??d.poles],
   ['Номинальный ток аппарата, А',d=>d.rating],
   ['Тип расцепителя',d=>d.kind==='breaker'?d.trip:'Без расцепителя'],
   ['Номинальный ток расцепителя, А',d=>d.kind==='breaker'?d.tripRating??d.rating:''],
@@ -151,10 +165,15 @@ function deviceRows(p) {
   ['Уставка защиты от КЗ Isd, А',placeholder],
   ['Выдержка времени при КЗ tsd, с',placeholder],
   ['Мгновенная токовая отсечка Ii, А',placeholder],
-  ['Отключающая способность Icu, кА',d=>d.kind==='breaker'&&(d.frame.startsWith('CCB')||isModular(d))?d.icu:''],
+  ['Отключающая способность Icu, кА',d=>breakingCapacity(d,p.survey?.voltage||surveyDefaults.voltage)],
+  ...(p.devices.some(accessoryText)?[['Принадлежности',accessoryText]]:[]),
   ...(p.devices.some(isModular)?[
    ['Характеристика срабатывания',d=>modularReference(d)?.curve],
    ['Отключающая способность Icn, кА',d=>modularReference(d)?.icn],
+  ]:[]),
+  ...(p.devices.some(d=>modularReference(d)?.residualMa)?[
+   ['Тип дифференциальной защиты',d=>modularReference(d)?.residualType],
+   ['Дифференциальный ток, мА',d=>modularReference(d)?.residualMa],
   ]:[]),
   ['Артикул',d=>article(d)?.code||d.article||''],
   ['Трансформатор тока, коэффициент',placeholder],
@@ -166,44 +185,54 @@ function deviceRows(p) {
   ['Наименование потребителя',placeholder],
   ['Расчётная мощность, кВт',placeholder],
   ['Расчётный ток, А',placeholder],
-  ['Тип присоединения',d=>d.role==='tie'?'Шины':d.role==='incoming'?(d.supply==='top'?'Кабель сверху':'Кабель снизу'):(d.outlet==='top'?'Кабель вверх':'Кабель вниз')],
-  ['Разъединитель перед автоматом',d=>d.upstream?`${d.upstreamFrame} · ${d.upstreamRating} А`:''],
+  ...(p.devices.some(d=>d.role==='incoming'&&d.transformerKva)?[
+   ['Мощность трансформатора, кВА',d=>d.role==='incoming'?d.transformerKva:''],
+  ]:[]),
+  ['Тип присоединения',d=>d.role==='tie'?'Шины':d.role==='incoming'?inputEntryName(d):(d.outlet==='top'?'Кабель вверх':'Кабель вниз')],
+  ['Аппарат перед автоматом',d=>d.upstream?`${d.upstreamFrame} · ${d.upstreamRating} А`:''],
   ['Маркировка кабеля',placeholder],
   ['Марка и сечение кабеля',placeholder],
  ];
 }
 
-function horizontalInput(g,d,{left,right,center},busY) {
- const side = d.section===2 ? -1 : 1;
- const face = side===1?left+13:right-13;
- const y = 183;
- const busContact = center + side*62;
- const id = d.id;
- const horizontal=side===1?true:'reverse';
- const scale=d.upstream?.58:1;
- const position=d.upstream?center+side*20:center;
- const terminal=45*scale;
- const before=position-side*terminal;
- if(d.upstream){
-  const x=center-side*39;
-  g.line(face,y,x-side*terminal,y,'WIRE',id);
-  symbol(g,x,y,'switch',id,horizontal,'fixed',false,d.poles,scale);
-  g.line(x+side*terminal,y,before,y,'WIRE',id);
- }else g.line(face,y,before,y,'WIRE',id);
- for (const sign of [-1,1]) g.line(face+side*7,y,face,y+sign*4,'WIRE',id);
- symbol(g,position,y,d.kind,id,horizontal,d.mount,d.motor,d.poles,scale);
- g.line(position+side*terminal,y,busContact,y,'WIRE',id);
- g.line(busContact,y,busContact,busY,'WIRE',id);
- g.circle(busContact,busY,2.7,'NODE',id);
+function accessoryText(d){
+ const packing=d.frame.startsWith('ACB')?article(d):null;
+ if(packing?.contacts)return `MCH, XF, MX, ${packing.contacts} x OF`;
+ return [d.mx&&'MX',d.mn&&'MN',d.of>0&&(d.of===1?'OF':`${d.of} x OF`),d.sd&&'SD',d.sde&&'SDE',d.comm&&'IFM'].filter(Boolean).join(', ');
 }
 
-export function surveyScheme(p, {emptyCell='',extraParameters=[]}={}) {
+function drawDeviceBranch(g,d,x,from,to,incoming,width){
+ const length=to-from,positions=d.upstream?[from+length*.29,from+length*.70]:[from+length*.50];
+ const scale=d.upstream?Math.min(.48,length*.16/45):Math.min(.84,length*.36/45);
+ const q=d.upstream?1:0,terminal=45*scale;
+ let cursor=from;
+ for(const [i,y] of positions.entries()){
+  sourceLead(g,x,cursor,y-terminal,d.id,i===0&&incoming&&d.inputLink==='busway');
+  const breaker=i===q;
+  symbol(g,x,y,breaker?d.kind:'switch',d.id,false,breaker?d.mount:'fixed',breaker&&d.motor,d.poles,scale,false);
+  if(!breaker)g.text(x+19,y+3,d.upstreamFrame,10,'MUTED',d.id);
+  cursor=y+terminal;
+ }
+ g.line(x,cursor,x,to,'WIRE',d.id);
+ const mark=(a,y,b,z)=>g.line(x+a,y,x+b,z,'UGO',d.id);
+ for(const end of [from+(incoming&&!d.upstream?18:12),to-16])conductorMarks(mark,end,d.poles,.8);
+ const accessories=accessoryText(d);
+ const y=incoming&&accessories?Math.min(positions[q],to-44):positions[q],labelX=x+24;
+ deviceLabels(g,d,labelX,y-deviceLabelSpacing,width);
+ if(incoming||accessories.length*9*.66<=width/.8){
+  fittedText(g,accessories,labelX,y+32,width,9,'MUTED',d.id);
+ }else wrappedText(g,accessories,labelX,y+23,width,30,9,'MUTED',d.id);
+}
+
+export function surveyScheme(p, {emptyCell='',extraParameters=[],cadContentHeight=Infinity}={}) {
  const slots=surveyOrder(p);
  const rows=deviceRows(p);
- const width=2*margin+leftColumn+Math.max(slots.length,2)*feederColumn;
- const gridY=98, busY=222, rowsY=345;
+ const gridY=98, busY=302, rowsY=455;
  const extraHeight=extraParameters.length?(extraParameters.length+1)*39+18:0;
  const height=rowsY+rows.length*rowHeight+95+extraHeight;
+ const scale=Math.min(surveyCadScale*10,cadContentHeight/height);
+ const apparatusWidth=apparatusWidthMm/scale;
+ const width=2*margin+leftColumn+Math.max(2,slots.length)*apparatusWidth;
  const g=drawing(width,height);
  pageHeader(g,p,1);
  const right=width-margin, start=margin+leftColumn;
@@ -214,51 +243,51 @@ export function surveyScheme(p, {emptyCell='',extraParameters=[]}={}) {
  wrappedText(g,'Шевроны обозначают разъёмные контакты. Исполнение аппарата подписано под схемой.',margin+14,gridY+53,leftColumn-28,80,14,'MUTED');
  if (!slots.length) g.text(start+20,173,'Добавьте аппараты на вкладке 01',15,'MUTED');
  const cells=slots.map((slot,i)=>{
-  const left=start+i*feederColumn;
-  return {...slot,left,right:left+feederColumn,center:left+feederColumn/2};
+  const left=start+i*apparatusWidth;
+  return {...slot,left,right:left+apparatusWidth,center:left+apparatusWidth/2,width:apparatusWidth};
  });
  const tie=cells.find(cell=>cell.d.role==='tie');
  for (const section of sections(p)) {
   const sectionCells=cells.filter(({d})=>d.role!=='tie'&&d.section===section);
   if (!sectionCells.length) continue;
   const first=sectionCells[0],last=sectionCells.at(-1);
-  const x1=section===2&&tie?tie.center+45:first.left+12;
-  const x2=section===1&&tie?tie.center-45:last.right-12;
+  const x1=section===2&&tie?tie.center+tieHalfLength:first.left+12;
+  const x2=section===1&&tie?tie.center-tieHalfLength:last.right-12;
   g.line(x1,busY,x2,busY,'BUS');
-  g.text(first.left+13,busY-14,`Секция ${section} · ${p.settings.mainCurrent} А`,12,'SECTION');
+  const captionY=first.d.role==='incoming'?busY+13:busY-10;
+  fittedText(g,`Секция ${section} · ${p.settings.mainCurrent} А`,first.center,captionY,
+   apparatusWidth-16,10,'SECTION',null,true);
  }
  for (const cell of cells) {
-  const {d,label,left,right,center}=cell;
+  const {d,label,left,right:cellRight,center,width:cellWidth}=cell;
   const id=d.id;
-  if(right<width-margin)g.line(right,gridY,right,bottom,'SHEET_GRID');
-  g.rect(left+2,gridY+2,feederColumn-4,rowsY-gridY-4,'HIT',id);
-  cellText(g,label,left,gridY+11,feederColumn,27,14,'SECTION',id);
-  cellText(g,d.name,left,gridY+36,feederColumn,23,15,'NAME',id);
-  if (d.role==='incoming') {
-   horizontalInput(g,d,cell,busY);
-  } else if (d.role==='tie') {
+  if(right-cellRight>.001)g.line(cellRight,gridY,cellRight,bottom,'SHEET_GRID');
+  g.rect(left+2,gridY+2,cellWidth-4,rowsY-gridY-4,'HIT',id);
+  fittedText(g,label,center,gridY+24.5,cellWidth-16,14,'SECTION',id,true);
+  fittedText(g,d.name,center,gridY+47.5,cellWidth-16,15,'NAME',id,true);
+  if (d.role==='tie') {
    symbol(g,center,busY,d.kind,id,true,d.mount,d.motor,d.poles);
+   deviceLabels(g,d,center,busY+51,cellWidth-16,true);
+   fittedText(g,accessoryText(d),center,busY+98,cellWidth-16,9,'MUTED',id,true);
   } else {
-   const y=d.upstream?299:276, end=334;
-   const scale=d.upstream?.53:1;
-   const terminal=45*scale;
-   g.circle(center,busY,2.7,'NODE',id);
-   if(d.upstream){
-    const up=248;
-    g.line(center,busY,center,up-terminal,'WIRE',id);
-    symbol(g,center,up,'switch',id,false,'fixed',false,d.poles,scale);
-    g.line(center,up+terminal,center,y-terminal,'WIRE',id);
-   }else g.line(center,busY,center,y-terminal,'WIRE',id);
-   symbol(g,center,y,d.kind,id,false,d.mount,d.motor,d.poles,scale);
-   g.line(center,y+terminal,center,end,'WIRE',id);
-   for (const side of [-1,1]) g.line(center,end,center+side*5,end-8,'WIRE',id);
+   const incoming=d.role==='incoming',x=left+40;
+   let from=incoming?166:busY;
+   const to=incoming?busY:rowsY-16;
+   if(incoming&&d.transformerKva){
+    from=transformerSymbol(g,x,165,id);
+    fittedText(g,`${d.transformerKva} кВА`,x+24,179,cellRight-x-32,10,'NAME',id);
+   }
+   g.circle(x,busY,2.7,'NODE',id);
+   drawDeviceBranch(g,d,x,from,to,incoming,cellRight-x-32);
+   const tip=incoming?from+5:to;
+   if(!incoming||!d.transformerKva)for(const side of [-1,1])g.line(x,tip,x+side*4,tip-6,'WIRE',id);
   }
  }
  rows.forEach(([label,value],i)=>{
   const y=rowsY+i*rowHeight;
   g.line(margin,y,right,y,'SHEET_GRID');
   cellText(g,label,margin,y,leftColumn);
-  for (const {d,left} of cells) cellText(g,sheetText(value(d))||emptyCell,left,y,feederColumn,rowHeight,12,'TEXT',d.id);
+  for (const {d,center,width} of cells) fittedText(g,sheetText(value(d))||emptyCell,center,y+rowHeight/2,width-16,12,'TEXT',d.id,true);
  });
  if(extraParameters.length){
   const y=bottom+18,w=Math.min(width-2*margin,975),split=Math.min(leftColumn,w*.45),h=39;

@@ -4,7 +4,8 @@ import {busCompartmentX,busStripZ,cableCompartmentX,columnWidth,compartmentChoic
 export {columnWidth,compartmentChoices};
 import {faceDepth,COMMON_FACE_DEPTH} from './plastrons.mjs';
 import {article,accessoryRows} from './references.mjs';
-import {FAMILIES,moduleRule,deviceSize,deviceIssues,selectBus,busLabel,busOptions,mountLabel} from './catalog.mjs';
+import {transformerBreaker,transformerData} from './power-source.mjs';
+import {FAMILIES,moduleRule,deviceSize,deviceIssues,deviceTripTypes,selectBus,busLabel,busOptions,mountLabel} from './catalog.mjs';
 import {DIN_PLATE_HEIGHT,DIN_PLATE_WIDTH,DIN_RAIL_DEPTH,DIN_RAIL_HEIGHT,DIN_WIDTH,isModular,
  modularDevice,modularReference,modularSpan,polePitch} from './modular.mjs';
 export const MOUNTING_MODULES=32;
@@ -88,12 +89,13 @@ export function applyDeviceDefaults(p){
  for(const d of p.devices){
   d.supply??=p.settings.incoming;
   d.outlet??=p.settings.outgoing;
+  if(d.role==='incoming'&&d.transformerKva!=null)d.transformerKva=transformerData(d.transformerKva)?.kva??null;
   if(isModular(d)){
    const record=modularReference(d);
    if(record)Object.assign(d,modularDevice(record));
    continue;
   }
-  if(['CCB400','CCB630'].includes(d.frame)&&d.trip==='TM-D')d.trip='SystemeLogic 2.3';
+  if(['CCB400','CCB630'].includes(d.frame)&&d.trip==='TM-D'&&!deviceTripTypes(d).includes(d.trip))d.trip='SystemeLogic 2.3';
   if(d.frame==='ACB3'&&d.kind==='breaker')d.trip=FAMILIES.ACB3.trips[0];
   if(d.frame.startsWith('ACB')){
    d.connection=article(d)?.connection??(d.rating===6300?'V':'H');
@@ -263,6 +265,22 @@ export function autoLayout(p){
  p.columns=[...f1,...a,...ties,...b,...f2];
  arrangeIncomerColumns(p);
  return applyEngineeringSettings(p);
+}
+export function setInputSource(project,id,settings){
+ const device=project.devices.find(d=>d.id===id&&d.role==='incoming');
+ if(!device)throw Error('Вводной аппарат не найден.');
+ const source=transformerData(settings.transformerKva);
+ if(Number(settings.transformerKva)&&!source)throw Error('Выберите мощность из таблицы трансформаторов.');
+ if(!['cable','busway'].includes(settings.inputLink)||!['top','bottom'].includes(settings.supply))throw Error('Проверьте тип и сторону присоединения.');
+ const choice=source&&settings.selectBreaker&&transformerBreaker(device,source.kva,project.survey?.voltage||400);
+ const move=choice&&(choice.config.frame!==device.frame||
+  moduleRule(choice.config,project.settings.form).m!==moduleRule(device,project.settings.form).m);
+ if(choice)Object.assign(device,choice.config,{article:choice.reference.code});
+ device.transformerKva=source?.kva??null;
+ device.inputLink=settings.inputLink;
+ device.supply=settings.supply;
+ if(move&&project.columns.length)autoLayout(project);
+ return device;
 }
 export function removeDevice(p,id){p.devices=p.devices.filter(d=>d.id!==id);p.columns.forEach(c=>c.devices=c.devices.filter(x=>x!==id));}
 export function removeColumn(p,id){const c=p.columns.find(c=>c.id===id);if(!c)return p;for(const deviceId of c.devices){const d=p.devices.find(d=>d.id===deviceId);if(d)d.columnId=null;}p.columns=p.columns.filter(c=>c.id!==id);return autoLayout(p);}
@@ -498,14 +516,17 @@ for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)c
  }
  for(const b of solids)if(b.category!=='plinth')b.y+=100;for(const r of routes)r.points=r.points.map(([x,y])=>[x,y+100]);return {solids,routes,width:normalizeColumns(p),height:2300,frameHeight:2200,plinthHeight:100,depth:D};
 }
-export function issues(p){const a=planRisers(p).problems;for(const s of sections(p)){const n=p.devices.filter(d=>d.role==='incoming'&&d.section===s).length;if(n!==requiredInputs(p,s))a.push(`Секция ${s}: нужно ${requiredInputs(p,s)} вводных аппарата, добавлено ${n}`)}if(sections(p).length===2&&p.devices.filter(d=>d.role==='tie').length!==1)a.push('Добавьте один секционный аппарат');const bus=mainBus(p);if(!bus||!bus.adequate)a.push('Пакет главных шин не обеспечивает заданный ток при выбранной температуре/IP');for(const d of p.devices){a.push(...deviceIssues(d).map(s=>d.name+': '+s));if(!d.columnId)a.push(d.name+': не размещён');if(d.upstream)a.push(d.name+': монтаж выключателя-разъединителя и разделение требуют проверки');}for(const c of p.columns){if(c.role==='feeder'&&!isStandaloneAcb(p,c)&&!verticalBus(p,c))a.push(c.id+': ток превышает таблицу вертикальных шин');if(columnDevices(p,c).some(d=>d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))a.push(c.id+': превышена монтажная высота')}
+export function issues(p){const a=planRisers(p).problems;for(const s of sections(p)){const n=p.devices.filter(d=>d.role==='incoming'&&d.section===s).length;if(n!==requiredInputs(p,s))a.push(`Секция ${s}: нужно ${requiredInputs(p,s)} вводных аппарата, добавлено ${n}`)}if(sections(p).length===2&&p.devices.filter(d=>d.role==='tie').length!==1)a.push('Добавьте один секционный аппарат');const bus=mainBus(p);if(!bus||!bus.adequate)a.push('Пакет главных шин не обеспечивает заданный ток при выбранной температуре/IP');for(const d of p.devices){a.push(...deviceIssues(d).map(s=>d.name+': '+s));if(!d.columnId)a.push(d.name+': не размещён');if(d.upstream)a.push(d.name+': монтаж аппарата перед автоматом и разделение требуют проверки');}for(const c of p.columns){if(c.role==='feeder'&&!isStandaloneAcb(p,c)&&!verticalBus(p,c))a.push(c.id+': ток превышает таблицу вертикальных шин');if(columnDevices(p,c).some(d=>d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))a.push(c.id+': превышена монтажная высота')}
  if(p.settings.mainPosition==='bottom')a.push('Нижние главные шины: нужны дополнительные перегородки 2b; проверить нагрев аппаратов выше шин (B-8)');a.push('Стойкость при КЗ и комплект шинодержателей проверяются отдельно от токового подбора');a.push('Маршруты подключения к выводам аппаратов требуют монтажной привязки; отходящие перемычки и PE ещё не рассчитаны');return a;}
 function equipmentRows(p) {
  const rows=[];
  for (const d of p.devices) {
   const resolved=article(d);
   const trip=d.kind==='switch'?'выключатель-разъединитель':d.trip+' / '+(d.tripRating??d.rating)+' A';
-  const name=isModular(d)&&resolved?`${resolved.label}, ${d.poles}P ${resolved.curve}${d.rating}, Icn ${resolved.icn} кА`:`${d.frame}, ${d.rating} A, ${d.poles}P, ${trip}`;
+  const name=isModular(d)&&resolved?[
+   resolved.label,`${resolved.poleLabel??d.poles+'P'} ${resolved.curve}${d.rating}`,
+   resolved.residualMa&&`${resolved.residualType} ${resolved.residualMa} мА`,`Icn ${resolved.icn} кА`,
+  ].filter(Boolean).join(', '):`${d.frame}, ${d.rating} A, ${d.poles}P, ${trip}`;
   const ref=resolved?.code||d.article;
   const mount=isModular(d)?'DIN-рейка':mountLabel[d.mount]||d.mount;
   const configuration=[d.frame,d.kind,d.rating,d.poles,d.mount,d.icu,d.trip,d.tripRating,d.connection];
@@ -519,7 +540,7 @@ function equipmentRows(p) {
    rows.push({ref:ref||'Уточнить',name:label,summaryName:label,qty,unit,source,position:d.name,key:JSON.stringify(key)});
   };
   for (const part of accessoryRows(d)) addAccessory(part.ref,part.name.slice(d.name.length+3),part.qty,part.unit,part.source);
-  if (d.upstream) addAccessory('',`${d.upstreamFrame}, ${d.upstreamRating} А перед автоматом`,1,'шт','Отдельный выключатель-разъединитель');
+  if (d.upstream) addAccessory('',`${d.upstreamFrame}, ${d.upstreamRating} А перед автоматом`,1,'шт',d.upstreamFrame==='KM'?'Контактор':'Отдельный выключатель-разъединитель');
   if (d.comm&&FAMILIES[d.frame].family==='CCB') {
    addAccessory('SPC-CM-01-06','IFM, ULP → Modbus',1,'шт','CCB 2026, PDF 20–23');
    addAccessory('SPC-BSCM','BSCM',1,'шт','Занимает места OF/SDE: проверить конфликт');

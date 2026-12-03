@@ -2,52 +2,189 @@ import {writeDxf} from './dxf-writer.mjs';
 import {cabinetProjection} from './layout-drawing.mjs';
 import {sections,requiredInputs,buildGeometry,mainBus,columnWidth} from './core.mjs';
 import {busLabel,mountLabel} from './catalog.mjs';
+import {isModular,modularReference} from './modular.mjs';
+import {breakingLevel} from './references.mjs';
+import {inputLinkName} from './power-source.mjs';
 export const escape=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const GOST_A_STYLE={name:'GOST A',font:'GOST_A.TTF'};
-export function drawing(width,height){const shapes=[];return {width,height,shapes,line(x,y,x2,y2,layer='WIRE',id=null){shapes.push({type:'line',x,y,x2,y2,layer,id})},rect(x,y,w,h,layer='FRAME',id=null){shapes.push({type:'rect',x,y,w,h,layer,id})},text(x,y,text,size=12,layer='TEXT',id=null,centered=false){shapes.push({type:'text',x,y,text,size,layer,id,centered})},circle(x,y,r,layer='NODE',id=null){shapes.push({type:'circle',x,y,r,layer,id})}};}
+export function drawing(width,height){const shapes=[];return {width,height,shapes,line(x,y,x2,y2,layer='WIRE',id=null){shapes.push({type:'line',x,y,x2,y2,layer,id})},rect(x,y,w,h,layer='FRAME',id=null){shapes.push({type:'rect',x,y,w,h,layer,id})},text(x,y,text,size=12,layer='TEXT',id=null,alignment=false,widthFactor=1){shapes.push({type:'text',x,y,text,size,layer,id,centered:alignment===true,rightAligned:alignment==='right',widthFactor})},circle(x,y,r,layer='NODE',id=null){shapes.push({type:'circle',x,y,r,layer,id})}};}
 // ГОСТ 2.755-87, табл. 1–3 и 6. Шевроны обозначают разъёмные контакты;
 // конкретное монтажное исполнение указывается подписью.
-export function symbol(g,x,y,kind='breaker',id=null,horizontal=false,mount='fixed',motor=false,poles=3,scale=1){
- const point=(a,b)=>horizontal==='reverse'?[x-b*scale,y+a*scale]:horizontal?[x+b*scale,y-a*scale]:[x+a*scale,y+b*scale];
+export function conductorMarks(line,center,poles,scale=1){
+ for(let pole=0;pole<poles;pole++){
+  const at=center+(pole-(poles-1)/2)*2.5*scale;
+  line(-4*scale,at+2.5*scale,4*scale,at-2.5*scale);
+ }
+}
+export const tieHalfLength=60;
+export function symbol(g,x,y,kind='breaker',id=null,horizontal=false,mount='fixed',motor=false,poles=3,scale=1,showPoleMarks=true,mirrorMotor=false){
+ const point=(a,b)=>horizontal?[x+b*scale,y+a*scale]:[x-a*scale,y+b*scale];
  const line=(a,b,c,d)=>g.line(...point(a,b),...point(c,d),'UGO',id);
- line(0,-45,0,-12);
- line(0,12,0,45);
+ const squareOuterTop=[-17.36,-2],squareOuterBottom=[-13.36,4.86];
+ const reach=horizontal?tieHalfLength:45;
+ line(0,-reach,0,-12);
+ line(0,12,0,reach);
  line(-14,-12,0,12);
  if(kind==='breaker'){
   line(-4,-16,4,-8);
   line(-4,-8,4,-16);
   // The qualification square shares one edge with the moving contact.
-  const a=[-10.5,-6],b=[-6.5,.86],c=[-13.36,4.86],d=[-17.36,-2];
-  line(...a,...d);line(...d,...c);line(...c,...b);
+  const a=[-10.5,-6],b=[-6.5,.86];
+  line(...a,...squareOuterTop);line(...squareOuterTop,...squareOuterBottom);line(...squareOuterBottom,...b);
  }else{
   line(-6,-12,6,-12);
   g.circle(...point(0,-8.4),3.6*scale,'UGO',id);
  }
  for(const end of [-1,1]){
-  for(let pole=0;pole<poles;pole++){
-   const at=end*(32+pole*3.2);
-   line(-4,at+2.5,4,at-2.5);
-  }
-  if(mount==='plug'||mount==='drawout')for(const at of [20,26]){
-   line(-5,end*(at-3.8),0,end*at);
-   line(0,end*at,5,end*(at-3.8));
+  if(showPoleMarks)conductorMarks(line,end*(reach-6),poles);
+  if(mount==='plug'||mount==='drawout')for(const at of [38,44]){
+   line(-5,end*(at-3.5),0,end*at);
+   line(0,end*at,5,end*(at-3.5));
   }
  }
  if(motor){
-  const [mx,my]=point(32,2);
-  for(const at of [-5,2,9,16,23])line(at,2,at+3,2);
+  const side=mirrorMotor?-1:1,at=(squareOuterTop[1]+squareOuterBottom[1])/2;
+  const [mx,my]=point(side*32,at);
+  // On the square side the link starts at its outer edge and leaves its interior clear.
+  const blade=-14+(at+12)*14/24;
+  const attachment=mirrorMotor&&kind==='breaker'?(squareOuterTop[0]+squareOuterBottom[0])/2:blade;
+  const distance=Math.abs(side*25-attachment),count=Math.max(2,Math.round(distance/6.5));
+  const step=(distance-3.2)/(count-1);
+  for(let i=0;i<count;i++){
+   const start=attachment+side*i*step;
+   line(start,at,start+side*3.2,at);
+  }
   g.circle(mx,my,7*scale,'UGO',id);
   g.text(mx-4*scale,my+3.5*scale,'M',10*scale,'TEXT',id);
+  return {x:mx,y:my,radius:7*scale};
  }
 }
+export function transformerSymbol(g,x,top,id){
+ const r=10,y=top+r;
+ g.circle(x,y,r,'UGO',id);
+ g.circle(x,y+15,r,'UGO',id);
+ g.line(x,y-5,x-5,y+4,'UGO',id);
+ g.line(x-5,y+4,x+5,y+4,'UGO',id);
+ g.line(x+5,y+4,x,y-5,'UGO',id);
+ for(const [a,b] of [[-4,-3],[4,-3],[0,5]])g.line(x,y+15,x+a,y+15+b,'UGO',id);
+ return top+35;
+}
+
+export function sourceLead(g,x,from,to,id,busway){
+ g.line(x,from,x,to,'WIRE',id);
+ if(busway)for(const side of [-1,1])g.line(x+side*2.7,from,x+side*2.7,to,'WIRE',id);
+}
 const shortMount=mount=>mount==='drawout'?'Выкатной':mountLabel[mount]||'';
+export function breakerLabels(d,{separateRating=false}={}){
+ const type=d.frame.startsWith('CCB')?'SPC'+d.frame.slice(3):d.frame.startsWith('ACB')?'SPA'+d.frame.slice(3):d.frame;
+ const rated=`${d.rating} А`;
+ const labels=(model,trip)=>separateRating?[model,rated,trip]:[`${model} · ${rated}`,trip];
+ if(isModular(d)){
+  const record=modularReference(d),poles=record?.poleLabel??`${d.poles}P`;
+  const detail=[poles,record?.curve,record?.residualMa&&`${record.residualType} ${record.residualMa} мА`].filter(Boolean).join(' · ');
+  return labels(type,detail);
+ }
+ const level=breakingLevel(d),trip=String(d.trip??'').replace(/^SystemeLogic /,'SL ');
+ const tripRating=d.tripRating??d.rating;
+ return labels(`${type}${level??''}`,d.kind==='switch'?'NA':trip?
+  (Number(tripRating)===Number(d.rating)?trip:`${trip} · ${tripRating} А`):'');
+}
+
+export function avrControllerName(project){
+ const value=String(project.survey?.avrType??'').trim();
+ return !value||value==='Systeme PLC'?'SystemePLC':value;
+}
+
+function dashPath(g,points){
+ for(let i=1;i<points.length;i++){
+  const [x,y]=points[i-1],[u,v]=points[i],length=Math.hypot(u-x,v-y);
+  for(let n=0;n<length;n+=10){
+   const end=Math.min(n+5,length);
+   g.line(x+(u-x)*n/length,y+(v-y)*n/length,x+(u-x)*end/length,y+(v-y)*end/length,'AVR_SIGNAL');
+  }
+ }
+}
 export function schematic(p){
- const secs=sections(p),pitch=105,widths=secs.map(s=>Math.max(370,p.devices.filter(d=>d.section===s&&d.role==='feeder').length*pitch+60));const W=widths.reduce((s,w)=>s+w,0)+(secs.length-1)*150+100,g=drawing(W,730);g.text(45,40,p.name,21,'TITLE');g.text(45,65,'Однолинейная схема · 0,4 кВ · УГО ГОСТ 2.755-87',11);let start=50,inputIndex=0;const bounds=[];
- const dev=(d,x,y,role,section)=>{const id=d?.id||`add:${role}:${section}`,motor=p.settings.avr&&['incoming','tie'].includes(role);g.rect(x-20,y-45,90,90,'HIT',id);symbol(g,x,y,d?.kind||'breaker',id,false,d?.mount||'fixed',motor,d?.poles||p.settings.poles);g.text(x+15,y-22,d?.name||'+ Аппарат',11,'NAME',id);g.text(x+15,y+21,d?`${d.rating} A · ${d.poles}P`:'Добавить',10,'TEXT',id);if(d)g.text(x+15,y+36,d.kind==='switch'?d.frame:d.trip.replace('SystemeLogic ','SL '),9,'MUTED',id);if(d)g.text(x+15,y+52,shortMount(d.mount),9,'MUTED',id);if(d?.upstream){symbol(g,x,y-110,'switch',id,false,'fixed',false,d.poles);g.text(x+15,y-100,d.upstreamFrame+' '+d.upstreamRating+' A',9);g.line(x,y-65,x,y-45)}return id};
+ const secs=sections(p),pitch=p.devices.some(d=>d.role==='feeder'&&d.motor)?162:120,widths=secs.map(s=>Math.max(370,p.devices.filter(d=>d.section===s&&d.role==='feeder').length*pitch+60));const W=widths.reduce((s,w)=>s+w,0)+(secs.length-1)*150+100,g=drawing(W,730);g.text(45,40,p.name,21,'TITLE');g.text(45,65,'Однолинейная схема · 0,4 кВ · УГО ГОСТ 2.755-87',11);let start=50,inputIndex=0;const bounds=[],avrInputs=[];
+ const dev=(d,x,y,role,section,mirrorMotor=false)=>{
+  const id=d?.id||`add:${role}:${section}`,controlled=p.settings.avr&&role==='incoming';
+  const motor=Boolean(d&&(d.motor||controlled));
+  g.rect(x-(mirrorMotor?111:20),y-45,mirrorMotor?149:110,96,'HIT',id);
+  const drive=symbol(g,x,y,d?.kind||'breaker',id,false,d?.mount||'fixed',motor,d?.poles||p.settings.poles,1,false,mirrorMotor);
+  if(controlled&&drive)avrInputs.push(drive);
+  g.text(x+26,y-25,d?.name||'+ Аппарат',11,'NAME',id);
+  if(d){
+   const [type,trip]=breakerLabels(d);
+   const labelX=x+(mirrorMotor?-26:26),alignment=mirrorMotor?'right':false;
+   g.text(labelX,y+1,type,10,'TEXT',id,alignment);
+   if(trip)g.text(labelX,y+17,trip,9,'MUTED',id,alignment);
+   if(!isModular(d))g.text(labelX,y+33,`${d.poles}P · ${shortMount(d.mount)}`,9,'MUTED',id,alignment);
+  }
+  if(d?.upstream){
+   symbol(g,x,y-90,'switch',id,false,'fixed',false,d.poles,.6,false);
+   g.text(x+19,y-87,`${d.upstreamFrame} · ${d.upstreamRating} А`,9,'MUTED',id);
+   g.line(x,y-63,x,y-45,'WIRE',id);
+  }
+ };
+ const marks=(x,y,poles,id)=>conductorMarks((a,b,c,d)=>g.line(x+a,b,x+c,d,'UGO',id),y,poles);
  secs.forEach((section,k)=>{const w=widths[k],right=start+w;bounds.push({left:start,right});const add=`add:feeder:${section}`;g.line(start+10,345,right-10,345,'BUS',add);g.line(start+10,345,right-10,345,'BUSHIT',add);g.text(right-165,327,`СЕКЦИЯ ${section} · ${p.settings.mainCurrent} A`,11,'SECTION',add);
- const ins=p.devices.filter(d=>d.role==='incoming'&&d.section===section),count=Math.max(ins.length,requiredInputs(p,section));for(let i=0;i<count;i++){const x=start+w/2+(i-(count-1)/2)*150;inputIndex++;dev(ins[i],x,220,'incoming',section);g.line(x,ins[i]?.upstream?55:112,x,ins[i]?.upstream?65:175);g.text(x-22,ins[i]?.upstream?48:102,'ВВОД '+inputIndex,11);g.line(x,265,x,345);g.circle(x,345,3)}
- const ds=p.devices.filter(d=>d.role==='feeder'&&d.section===section);for(let i=0;i<Math.max(ds.length,1);i++){const x=start+35+i*pitch,y=ds[i]?.upstream?505:465;g.line(x,345,x,ds[i]?.upstream?y-155:y-45);g.circle(x,345,3);dev(ds[i],x,y,'feeder',section);g.line(x,y+45,x,590);g.line(x,590,x-4,582);g.line(x,590,x+4,582);g.text(x-10,610,ds[i]?.name||'Линия',10)}start=right+150;
- });if(secs.length===2){const x=(bounds[0].right+bounds[1].left)/2,y=345,d=p.devices.find(d=>d.role==='tie'),id=d?.id||'add:tie:1';g.line(bounds[0].right-10,y,x-45,y,'BUS');g.line(x+45,y,bounds[1].left+10,y,'BUS');g.rect(x-50,y-35,100,70,'HIT',id);symbol(g,x,y,d?.kind||'breaker',id,true,d?.mount||'fixed',p.settings.avr,d?.poles||p.settings.poles);g.text(x-35,y-55,d?.name||'+ Секционный',11,'NAME',id);g.text(x-35,y+58,d?d.rating+' A · '+d.poles+'P':'Настроить',10,'TEXT',id);if(d)g.text(x-35,y+74,shortMount(d.mount),9,'MUTED',id)}
+ const ins=p.devices.filter(d=>d.role==='incoming'&&d.section===section),count=Math.max(ins.length,requiredInputs(p,section));
+ for(let i=0;i<count;i++){
+  const d=ins[i],x=start+w/2+(i-(count-1)/2)*160,y=240,source=d?`source:${d.id}`:`add:incoming:${section}`;
+  inputIndex++;
+  g.rect(x-17,79,128,45,'HIT',source);
+  if(d?.transformerKva){
+   const end=transformerSymbol(g,x,81,source);
+   g.text(x+18,94,`Т${inputIndex} · ${d.transformerKva} кВА`,11,'NAME',source);
+   g.text(x+18,110,inputLinkName(d),9,'MUTED',source);
+   sourceLead(g,x,end,d.upstream?y-117:y-45,source,d.inputLink==='busway');
+  }else{
+   g.text(x-16,103,`ВВОД ${inputIndex}`,11,'NAME',source);
+   if(d)g.text(x+10,121,d.inputLink==='busway'?'Шинопровод':'Источник ввода',9,'MUTED',source);
+   sourceLead(g,x,112,d?.upstream?y-117:y-45,source,d?.inputLink==='busway');
+  }
+  dev(d,x,y,'incoming',section,Boolean(d&&p.settings.avr&&secs.length===2&&k===0));
+  g.line(x,y+45,x,345);g.circle(x,345,3);
+  marks(x,d?.upstream?y-54:145,d?.poles??p.settings.poles,d?.id);
+  marks(x,327,d?.poles??p.settings.poles,d?.id);
+ }
+ const ds=p.devices.filter(d=>d.role==='feeder'&&d.section===section);
+ for(let i=0;i<Math.max(ds.length,1);i++){
+  const d=ds[i],x=start+35+i*pitch,y=d?.upstream?505:465;
+  g.line(x,345,x,d?.upstream?y-117:y-45);g.circle(x,345,3);dev(d,x,y,'feeder',section);
+  g.line(x,y+45,x,590);g.line(x,590,x-4,582);g.line(x,590,x+4,582);
+  marks(x,363,d?.poles??p.settings.poles,d?.id);
+  marks(x,568,d?.poles??p.settings.poles,d?.id);
+  g.text(x-10,610,d?.name||'Линия',10);
+ }
+ start=right+150;
+ });if(secs.length===2){
+  const x=(bounds[0].right+bounds[1].left)/2,y=345,d=p.devices.find(d=>d.role==='tie'),id=d?.id||'add:tie:1';
+  g.line(bounds[0].right-10,y,x-tieHalfLength,y,'BUS');g.line(x+tieHalfLength,y,bounds[1].left+10,y,'BUS');
+  g.rect(x-60,y-35,120,75,'HIT',id);
+  const drive=symbol(g,x,y,d?.kind||'breaker',id,true,d?.mount||'fixed',Boolean(d&&(d.motor||p.settings.avr)),d?.poles||p.settings.poles);
+  g.text(x,y-29,d?.name||'+ Секционный',11,'NAME',id,true);
+  if(d){
+   const [type,trip]=breakerLabels(d);
+   g.text(x,y+54,type,10,'TEXT',id,true);
+   if(trip)g.text(x,y+70,trip,9,'MUTED',id,true);
+   g.text(x,y+86,shortMount(d.mount),9,'MUTED',id,true);
+  }
+  if(p.settings.avr){
+   const label=avrControllerName(p),controlY=278,height=28,mid=controlY+height/2,half=Math.min(105,Math.max(68,label.length*4+10));
+   g.rect(x-half,controlY,half*2,height,'AVR_PLC');
+   g.text(x,mid,label,Math.min(13,(half*2-20)/(label.length*.65)),'NAME',null,true);
+   if(drive){
+    const lane=x+61;
+    dashPath(g,[[lane,controlY+height],[lane,y-7]]);
+    dashPath(g,[[drive.x+drive.radius,drive.y],[lane,drive.y],[lane,y+7]]);
+   }
+   for(const m of avrInputs){
+    const side=m.x<x?-1:1;
+    dashPath(g,[[x+side*half,mid],[m.x,mid],[m.x,m.y+m.radius]]);
+   }
+  }
+ }
  g.text(45,668,`Главные шины: Cu-ETP ${busLabel(mainBus(p))} / фазу`,11);g.text(45,693,'Нажмите на шину нужной секции, чтобы добавить отходящий аппарат.',10,'MUTED');return g;
 }
 export function elevation(p,mode='front') {
@@ -61,8 +198,9 @@ export function svg(g) {
   if(s.type==='line')return `<line ${attrs} x1="${s.x}" y1="${s.y}" x2="${s.x2}" y2="${s.y2}"/>`;
   if(s.type==='rect')return `<rect ${attrs} x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}"/>`;
   if(s.type==='circle')return `<circle ${attrs} cx="${s.x}" cy="${s.y}" r="${s.r}"/>`;
-  const alignment=s.centered?' text-anchor="middle" dominant-baseline="central"':'';
-  return `<text ${attrs} x="${s.x}" y="${s.y}" font-size="${s.size}"${alignment}>${escape(s.text)}</text>`;
+  const alignment=s.centered?' text-anchor="middle" dominant-baseline="central"':s.rightAligned?' text-anchor="end"':'';
+  const width=s.widthFactor<1?` transform="translate(${s.x} 0) scale(${s.widthFactor} 1) translate(${-s.x} 0)"`:'';
+  return `<text ${attrs} x="${s.x}" y="${s.y}" font-size="${s.size}"${alignment}${width}>${escape(s.text)}</text>`;
  });
  if(g.columnGrip){
   for(const column of g.columnGroups){
@@ -85,8 +223,9 @@ function drawingEntities(g) {
    line(s.x,s.y,r,s.y);line(r,s.y,r,b);line(r,b,s.x,b);line(s.x,b,s.x,s.y);
   }
   if (s.type==='text') {
-   const alignment=s.centered?[72,1,11,s.x,21,-s.y,31,0]:[];
-   add('TEXT',10,s.x,20,-s.y,30,0,40,s.size,1,s.text,...alignment);
+   const alignment=s.centered||s.rightAligned?[72,s.centered?1:2,11,s.x,21,-s.y,31,0]:[];
+   const width=s.widthFactor<1?[41,s.widthFactor]:[];
+   add('TEXT',10,s.x,20,-s.y,30,0,40,s.size,1,s.text,...width,...alignment);
    entities.at(-1).centered=s.centered;
   }
   if (s.type==='circle') add('CIRCLE',10,s.x,20,-s.y,30,0,40,s.r);

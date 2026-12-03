@@ -134,7 +134,14 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
   controls.update();
  };
  if(opposed)setView('iso');
- const ray=new THREE.Raycaster(),pt=new THREE.Vector2();let down=null;renderer.domElement.addEventListener('pointerdown',e=>down=[e.clientX,e.clientY]);renderer.domElement.addEventListener('pointerup',e=>{if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pt.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);ray.setFromCamera(pt,camera);const hits=ray.intersectObjects(pick,false).filter(h=>h.object.visible);if(hits.length){const h=hits[0].object.userData.hinge;if(h){h.userData.open=!h.userData.open;h.rotation.y=h.userData.open?-Math.PI*.62:0;}else onSelect(hits[0].object.userData.id)}});
+ controls.mouseButtons.MIDDLE=THREE.MOUSE.PAN;
+ const ray=new THREE.Raycaster(),pt=new THREE.Vector2();
+ let down=null;
+ renderer.domElement.addEventListener('pointerdown',e=>{
+  if(e.button===1)e.preventDefault();
+  down=e.button===0?[e.clientX,e.clientY]:null;
+ });
+ renderer.domElement.addEventListener('pointerup',e=>{if(e.button!==0||!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pt.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);ray.setFromCamera(pt,camera);const hits=ray.intersectObjects(pick,false).filter(h=>h.object.visible);if(hits.length){const h=hits[0].object.userData.hinge;if(h){h.userData.open=!h.userData.open;h.rotation.y=h.userData.open?-Math.PI*.62:0;}else onSelect(hits[0].object.userData.id)}});
  const resize=()=>{const w=container.clientWidth,h=container.clientHeight||600;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix()};const observer=new ResizeObserver(resize);observer.observe(container);resize();let frame;function animate(){if(!alive)return;frame=requestAnimationFrame(animate);controls.update();renderer.render(scene,camera)}animate();
  return {setPlastrons(visible){plastronObjects.forEach(o=>o.visible=visible)},setLabels(visible){labels.forEach(label=>label.visible=visible)},toggleDoors(){const open=doors.some(h=>!h.userData.open);doors.forEach(h=>{h.userData.open=open;h.rotation.y=open?-Math.PI*.62:0})},view:setView,png(){return renderer.domElement.toDataURL('image/png')},dispose(){alive=false;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();scene.traverse(o=>{if(o.isMesh&&!o.userData.shared){o.geometry?.dispose();const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>{m.map?.dispose();m.dispose()})}});env.dispose();renderer.dispose();container.replaceChildren()}};
 }
