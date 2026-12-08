@@ -1,3 +1,5 @@
+import {assembledIncomerBays,horizontalIntegratedIncomer,mixedAcb1BusWidth,sharedIncomerLayout,singleIncomerLayout} from './layout-rules.mjs';
+
 export const compartmentChoices={busLeft:[0,200,400],busRight:[0,200,400],cableLeft:[0,400],cable:[0,400]};
 
 export const mainFrameX=c=>c.x+(c.cableLeft??0)+c.busLeft;
@@ -18,6 +20,8 @@ export function riserPosition(p,riser){
 
 export function reserveBus(c,side,width){
  const field=busField(side);
+ if(c.sharedIncomers&&c[field]<width)return null;
+ if(c.mixedAcb1&&c.distributionSide==='right'&&side==='right'&&width>mixedAcb1BusWidth)return null;
  const limit=c.compartments?.[field];
  if (limit!==undefined&&limit<width) return null;
  c[field]=Math.max(c[field],width);
@@ -29,21 +33,40 @@ export function cableCompartmentX(c){
  return c.cableLeft ? c.x+c.cableLeft/2 : null;
 }
 
-export function prepareCompartments(p,distributionColumns){
+export function prepareCompartments(p,distributionColumns,mixedColumns){
  const problems=[];
  for(const c of p.columns){
   const manual=c.compartments??{};
   const distribution=distributionColumns.has(c.id);
-  c.busLeft=manual.busLeft??(distribution?200:0);
-  c.busRight=manual.busRight??0;
+  const mixedSide=mixedColumns.get(c.id);
+  const rightBay=mixedSide==='right'||!mixedSide&&c.feederBayProfile==='mixed';
+  const distributionBays=mixedSide||rightBay||c.feederBayProfile==='distribution'||
+   distribution&&(c.devices.length>0||c.feederBayProfile!=='bare');
+  c.busLeft=manual.busLeft??(distributionBays&&!rightBay?200:0);
+  c.busRight=manual.busRight??(rightBay?mixedAcb1BusWidth:0);
   c.cableLeft=manual.cableLeft??0;
-  c.cable=manual.cable??(distribution&&p.settings.service==='front'&&!c.cableLeft?400:0);
+  c.cable=manual.cable??(distributionBays&&p.settings.service==='front'&&!c.cableLeft?400:0);
   delete c.riser;
   delete c.transferRiser;
   delete c.extraRiser;
   delete c.distributionSide;
-  if(distribution){
-   const slot=c.busLeft?reserveBus(c,'left',200):reserveBus(c,'right',200);
+  const fixed=c.sharedIncomers?sharedIncomerLayout:horizontalIntegratedIncomer(p,c)?singleIncomerLayout:null;
+  if(fixed){
+   Object.assign(c,assembledIncomerBays(fixed,p.settings.service));
+   continue;
+  }
+  const horizontalInput=c.role==='incoming'&&p.devices.some(d=>c.devices.includes(d.id)&&
+   d.role==='incoming'&&d.frame.startsWith('CCB')&&d.orientation==='horizontal');
+  if(horizontalInput&&reserveBus(c,'left',200))c.distributionSide='left';
+  if(mixedSide==='left'){
+   c.distributionSide='left';
+  }else if(mixedSide==='right'){
+   if(manual.busRight!==undefined&&manual.busRight!==mixedAcb1BusWidth)
+    problems.push(`${c.id} · Для ACB1 и CCB задайте шинный отсек 200 мм справа или выберите «Авто».`);
+   c.busRight=mixedAcb1BusWidth;
+   c.distributionSide='right';
+  }else if(distribution&&distributionBays){
+   const slot=c.busLeft&&!rightBay?reserveBus(c,'left',200):reserveBus(c,'right',200)??reserveBus(c,'left',200);
    if(slot)c.distributionSide=slot.side;
    else if(c.devices.length)problems.push(`${c.id} · Для распределительных шин нужен шинный отсек слева или справа.`);
   }
@@ -58,7 +81,9 @@ export function planMainBuses(p,sections,devices,main){
  const minimum=main?.rows===2?400:200;
  const mainLevel=p.settings.mainPosition;
  const loadLevel=side=>side==='top'?'bottom':'top';
- const levelFor=(column,device)=>column.role==='incoming'?loadLevel(device.supply)
+ const levelFor=(column,device)=>column.sharedIncomers||column.distributionSide&&
+  (column.role==='feeder'||column.role==='incoming'&&device.orientation==='horizontal')
+  ?mainLevel:column.role==='incoming'?loadLevel(device.supply)
   :device.frame.startsWith('ACB')?loadLevel(device.outlet):mainLevel;
  const tie=p.columns.findIndex(c=>c.role==='tie'&&devices.get(c.id));
  const left=tie<0?null:p.columns.slice(0,tie).findLast(c=>c.section===1&&devices.get(c.id));
@@ -89,6 +114,7 @@ export function planMainBuses(p,sections,devices,main){
     Number(b[busField(sb)]>=minimum)-Number(a[busField(sa)]>=minimum));
    let rise;
    for(const [column,side] of candidates){
+    if(horizontalIntegratedIncomer(p,column)&&(side==='right'||minimum>singleIncomerLayout.busWidth))continue;
     rise=reserveBus(column,side,minimum);
     if(rise)break;
    }

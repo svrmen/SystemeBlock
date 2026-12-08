@@ -1,6 +1,6 @@
 import {writeDxf} from './dxf-writer.mjs';
 import {cabinetProjection} from './layout-drawing.mjs';
-import {sections,requiredInputs,buildGeometry,mainBus,columnWidth} from './core.mjs';
+import {sections,requiredInputs,buildCabinetView,mainBus,columnWidth} from './core.mjs';
 import {busLabel,mountLabel} from './catalog.mjs';
 import {isModular,modularReference} from './modular.mjs';
 import {breakingLevel} from './references.mjs';
@@ -104,6 +104,23 @@ function dashPath(g,points){
   }
  }
 }
+function avrBadge(g,p,x,inputs,drive=null){
+ const label=avrControllerName(p),controlY=p.settings.scheme==='two-one'?285:278,height=28,mid=controlY+height/2;
+ const maxHalf=drive?105:Math.min(105,...inputs.map(m=>Math.abs(m.x-x)-8));
+ const half=Math.min(maxHalf,Math.max(68,label.length*4+10));
+ if(half<22)return;
+ g.rect(x-half,controlY,half*2,height,'AVR_PLC');
+ g.text(x,mid,label,Math.min(13,(half*2-20)/(label.length*.65)),'NAME',null,true);
+ if(drive){
+  const lane=x+61,y=345;
+  dashPath(g,[[lane,controlY+height],[lane,y-7]]);
+  dashPath(g,[[drive.x+drive.radius,drive.y],[lane,drive.y],[lane,y+7]]);
+ }
+ for(const m of inputs){
+  const side=m.x<x?-1:1;
+  dashPath(g,[[x+side*half,mid],[m.x,mid],[m.x,m.y+m.radius]]);
+ }
+}
 export function schematic(p){
  const secs=sections(p),pitch=p.devices.some(d=>d.role==='feeder'&&d.motor)?162:120,widths=secs.map(s=>Math.max(370,p.devices.filter(d=>d.section===s&&d.role==='feeder').length*pitch+60));const W=widths.reduce((s,w)=>s+w,0)+(secs.length-1)*150+100,g=drawing(W,730);g.text(45,40,p.name,21,'TITLE');g.text(45,65,'Однолинейная схема · 0,4 кВ · УГО ГОСТ 2.755-87',11);let start=50,inputIndex=0;const bounds=[],avrInputs=[];
  const dev=(d,x,y,role,section,mirrorMotor=false)=>{
@@ -170,31 +187,25 @@ export function schematic(p){
    if(trip)g.text(x,y+70,trip,9,'MUTED',id,true);
    g.text(x,y+86,shortMount(d.mount),9,'MUTED',id,true);
   }
-  if(p.settings.avr){
-   const label=avrControllerName(p),controlY=278,height=28,mid=controlY+height/2,half=Math.min(105,Math.max(68,label.length*4+10));
-   g.rect(x-half,controlY,half*2,height,'AVR_PLC');
-   g.text(x,mid,label,Math.min(13,(half*2-20)/(label.length*.65)),'NAME',null,true);
-   if(drive){
-    const lane=x+61;
-    dashPath(g,[[lane,controlY+height],[lane,y-7]]);
-    dashPath(g,[[drive.x+drive.radius,drive.y],[lane,drive.y],[lane,y+7]]);
-   }
-   for(const m of avrInputs){
-    const side=m.x<x?-1:1;
-    dashPath(g,[[x+side*half,mid],[m.x,mid],[m.x,m.y+m.radius]]);
-   }
-  }
+  if(p.settings.avr)avrBadge(g,p,x,avrInputs,drive);
+ }else if(p.settings.avr&&p.settings.scheme==='two-one'&&avrInputs.length===2){
+  avrBadge(g,p,(avrInputs[0].x+avrInputs[1].x)/2,avrInputs);
  }
  g.text(45,668,`Главные шины: Cu-ETP ${busLabel(mainBus(p))} / фазу`,11);g.text(45,693,'Нажмите на шину нужной секции, чтобы добавить отходящий аппарат.',10,'MUTED');return g;
 }
 export function elevation(p,mode='front') {
- return cabinetProjection(p,buildGeometry(p),mode,drawing);
+ return cabinetProjection(p,buildCabinetView(p),mode,drawing);
 }
 export function svg(g) {
  const elements=g.shapes.map(s=>{
   const target=s.id&&(!g.layout||['HIT','COLUMN_HIT'].includes(s.layer));
   const title=target&&g.layout?` aria-label="${escape(g.objectLabels.get(s.id)||s.id)}"`:'';
-  const attrs=`class="s-${s.layer}"${target?` data-object="${escape(s.id)}" tabindex="0" role="button"${title}`:''}`;
+  if(s.layer==='PLATE_HIT'){
+   const label='Переместить монтажную плату';
+   return `<rect class="s-PLATE_HIT" data-plate="${escape(s.id)}" tabindex="0" role="button" aria-label="${label}" x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}"><title>${label}</title></rect>`;
+  }
+  const attrs=`class="s-${s.layer}"${target?` data-object="${escape(s.id)}" tabindex="0" role="button"${title}`:
+   s.id&&g.layout?` data-layout-part="${escape(s.id)}"`:''}`;
   if(s.type==='line')return `<line ${attrs} x1="${s.x}" y1="${s.y}" x2="${s.x2}" y2="${s.y2}"/>`;
   if(s.type==='rect')return `<rect ${attrs} x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}"/>`;
   if(s.type==='circle')return `<circle ${attrs} cx="${s.x}" cy="${s.y}" r="${s.r}"/>`;
@@ -213,7 +224,7 @@ export function svg(g) {
 function drawingEntities(g) {
  const entities=[];
  for (const s of g.shapes) {
-  if (['HIT','BUSHIT','COLUMN_HIT'].includes(s.layer)) continue;
+  if (['HIT','BUSHIT','COLUMN_HIT','PLATE_HIT'].includes(s.layer)) continue;
   const group=g.columnGroups?.find(c=>c.ids.includes(s.id))?.id||null;
   const add=(type,...data)=>entities.push({type,layer:s.layer,data,group});
   const line=(x,y,a,b)=>add('LINE',10,x,20,-y,30,0,11,a,21,-b,31,0);
@@ -234,14 +245,14 @@ function drawingEntities(g) {
 }
 export const dxf2d=g=>groupedDxf(drawingEntities(g),g.columnGroups||[],g.layout?GOST_A_STYLE:undefined);
 export function groupedDxf(entities,columns,textStyle){const blocks=columns.map(c=>({name:'COLUMN_'+c.id,entities:entities.filter(e=>e.group===c.id)})).filter(b=>b.entities.length);const loose=entities.filter(e=>!e.group);for(const b of blocks)loose.push({type:'INSERT',layer:'0',data:[2,b.name,10,0,20,0,30,0]});return writeDxf(loose,blocks,textStyle);}
-export function dxf3d(p,detailEdges={}){const entities=[],g=buildGeometry(p),line=(a,b,layer,group,color)=>entities.push({type:'LINE',layer,group,color,data:[10,a[0],20,a[1],30,a[2],11,b[0],21,b[1],31,b[2]]}),face=(points,layer,group,color)=>entities.push({type:'3DFACE',layer,group,color,data:points.flatMap((v,i)=>[10+i,v[0],20+i,v[1],30+i,v[2]])});
+export function dxf3d(p,detailEdges={}){const entities=[],g=buildCabinetView(p),line=(a,b,layer,group,color)=>entities.push({type:'LINE',layer,group,color,data:[10,a[0],20,a[1],30,a[2],11,b[0],21,b[1],31,b[2]]}),face=(points,layer,group,color)=>entities.push({type:'3DFACE',layer,group,color,data:points.flatMap((v,i)=>[10+i,v[0],20+i,v[1],30+i,v[2]])});
  const panel=(x,y,z,w,h,layer,group,color,edge=7)=>{const v=[[x-w/2,y,z-h/2],[x+w/2,y,z-h/2],[x+w/2,y,z+h/2],[x-w/2,y,z+h/2]];face(v,layer,group,color);for(let i=0;i<4;i++)line(v[i],v[(i+1)%4],layer,group,edge);};
  const button=(x,y,z,r,layer,group,color)=>{const v=Array.from({length:12},(_,i)=>[x+r*Math.cos(i*Math.PI/6),y,z+r*Math.sin(i*Math.PI/6)]);for(let i=0;i<12;i++){line(v[i],v[(i+1)%12],layer,group,color);face([[x,y,z],v[i],v[(i+1)%12],[x,y,z]],layer,group,color);}};
  const cols=p.columns;for(const b of g.solids){if(['door','back','roof'].includes(b.category))continue;
  const owner=cols.find(c=>c.id===b.id||c.devices.includes(b.id))||cols.find(c=>b.x>=c.x&&b.x<c.x+columnWidth(c));
  if(b.category==='device'&&detailEdges[b.id]){for(const [a,z]of detailEdges[b.id])line(a,z,'APPARATUS',owner?.id,7);continue;}
  const pts=[];for(const z of [-1,1])for(const y of [-1,1])for(const x of [-1,1])pts.push([b.x+x*b.w/2,b.z+z*b.dep/2,b.y+y*b.h/2]);
- const fillColor=b.modular&&b.category==='device'?254:{device:8,plate:254,dinRail:253,copper:30,upstream:8,cable:250,avrDisplay:250,avrRed:1,avrGreen:3,avrSwitch:250,avrControl:8,avrRail:254}[b.category];if(fillColor&&b.routeType!=='main')for(const ids of [[0,1,3,2],[4,6,7,5],[0,4,5,1],[2,3,7,6],[0,2,6,4],[1,5,7,3]])face(ids.map(i=>pts[i]),b.category==='device'?'APPARATUS_BODY':b.category.toUpperCase(),owner?.id,fillColor);
+ const fillColor=b.modular&&b.category==='device'?254:{device:8,plate:254,dinRail:253,ifm:250,copper:30,upstream:8,cable:250,avrDisplay:250,avrRed:1,avrGreen:3,avrSwitch:250,avrControl:8,avrRail:254}[b.category];if(fillColor&&b.routeType!=='main')for(const ids of [[0,1,3,2],[4,6,7,5],[0,4,5,1],[2,3,7,6],[0,2,6,4],[1,5,7,3]])face(ids.map(i=>pts[i]),b.category==='device'?'APPARATUS_BODY':b.category.toUpperCase(),owner?.id,fillColor);
  if(b.category==='device'){const d=p.devices.find(d=>d.id===b.id),acb=d.frame.startsWith('ACB'),front=b.z-b.dep/2-2,id=owner?.id;
  if(b.modular){
   const step=b.w/b.poles;

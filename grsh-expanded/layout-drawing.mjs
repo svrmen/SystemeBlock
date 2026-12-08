@@ -1,6 +1,7 @@
 import {columnLabel,columnWidth} from './core.mjs';
-import {frameParts} from './cabinet-routing.mjs';
+import {frameParts,mainFrameX} from './cabinet-routing.mjs';
 import {inputEntryName} from './power-source.mjs';
+import {horizontalIntegratedIncomer} from './layout-rules.mjs';
 
 const left=150;
 const top=185;
@@ -55,7 +56,7 @@ function breakerFace(g,b,y,interior) {
  const cx=left+b.x;
  g.rect(cx-w/2,y-h/2,w,h,'DEVICE',id);
  const part=(u,v,a,t,layer)=>{
-  const [x0,y0,x1,y1]=horizontal?[v,1-u-a,t,a]:[u,v,a,t];
+  const [x0,y0,x1,y1]=horizontal?(b.role==='incoming'?[1-v-t,u,t,a]:[v,1-u-a,t,a]):[u,v,a,t];
   g.rect(cx+w*(x0-.5),y+h*(y0-.5),w*x1,h*y1,layer,id);
  };
  if (acb) {
@@ -83,9 +84,12 @@ function breakerFace(g,b,y,interior) {
 }
 
 function projectedServices(g,p,model,y,plan) {
+ const localBusOnly=plan&&!model.routes.some(r=>r.type==='main');
+ const feeders=new Set(p.devices.filter(d=>d.role==='feeder').map(d=>d.id));
  for (const b of model.solids) {
   if (b.category!=='copper'&&b.category!=='cable') continue;
-  const layer=b.category==='copper'?'COPPER':'CABLE';
+  if(plan&&(b.category==='cable'||localBusOnly&&b.routeType==='connection'))continue;
+  const layer=b.category==='copper'?'COPPER':feeders.has(b.id)?'FEEDER_CABLE':'CABLE';
   const offset=plan?model.depth-b.z-b.dep/2:model.height-b.y-b.h/2;
   const height=plan?b.dep:b.h;
   for (const c of p.columns) {
@@ -127,6 +131,10 @@ function frontView(g,p,model,devices,mode) {
   if (inside&&b.category==='frame'&&b.z<40) g.rect(x,y,b.w,b.h,'JAMB',id);
   if (inside&&b.category==='plate'&&!b.mountSpacer) g.rect(x,y,b.w,b.h,'MOUNT',id);
   if (inside&&b.category==='dinRail') g.rect(x,y,b.w,b.h,'DIN_RAIL',id);
+  if (inside&&b.category==='ifm'){
+   g.rect(x,y,b.w,b.h,'DEVICE_CAP',id);
+   g.text(x+b.w/2,y+7,b.label,17,'APPARATUS_MARK',null,'right');
+  }
   if (inside&&b.category==='avrRail') g.rect(x,y,b.w,b.h,'JAMB',id);
   if (inside&&b.category==='avrControl') g.rect(x,y,b.w,b.h,'DEVICE_CAP',id);
   if (!inside&&b.category==='door') {
@@ -137,9 +145,20 @@ function frontView(g,p,model,devices,mode) {
   if (!inside&&b.category==='cable'&&!busways.has(id)&&y<top) g.rect(x,y,b.w,top-y,'ENTRY',id);
   if (!inside&&b.category==='cable'&&!busways.has(id)&&y+b.h>bottom) g.rect(x,bottom,b.w,y+b.h-bottom,'ENTRY',id);
  }
- for(const d of p.devices.filter(d=>d.role==='incoming'&&d.inputLink)){
+ const sharedEntries=new Set();
+ for(const d of p.devices.filter(d=>d.role==='incoming')){
   const body=devices.find(b=>b.id===d.id);
   if(!body)continue;
+  const shared=p.columns.find(c=>c.id===d.columnId&&(c.sharedIncomers||horizontalIntegratedIncomer(p,c)));
+  if(shared){
+   if(sharedEntries.has(d.supply))continue;
+   sharedEntries.add(d.supply);
+   const x=left+mainFrameX(shared)+shared.width+(shared.cable?shared.cable/2:-118);
+   const y=d.supply==='bottom'?bottom+31:top-21;
+   g.text(x,y,inputEntryName(d)+(shared.cable?'':' · сзади'),24,'COLUMN_TEXT',null,true);
+   continue;
+  }
+  if(!d.inputLink&&!p.columns.some(c=>c.integratedIncomer===d.id))continue;
   const down=d.supply==='bottom',x=left+body.x,y=down?bottom:top-52;
   if(busways.has(d.id)){
    g.rect(x-63,y,126,52,'ENTRY');
@@ -149,6 +168,13 @@ function frontView(g,p,model,devices,mode) {
   g.text(x+79,y+31,inputEntryName(d),24,'COLUMN_TEXT');
  }
  for (const c of p.columns) g.rect(left+c.x,top,columnWidth(c),model.height,'COLUMN_HIT',c.id);
+ if(inside){
+  for(const b of model.solids.filter(b=>b.category==='plate'&&!b.mountSpacer)){
+   const device=p.devices.find(d=>d.id===b.id);
+   if(!device)continue;
+   g.rect(left+b.x-b.w/2,bottom-b.y-b.h/2,b.w,b.h,'PLATE_HIT',device.id);
+  }
+ }
  for (const b of model.solids) {
   const x=left+b.x-b.w/2,y=bottom-b.y-b.h/2,id=b.id;
   if (!inside&&b.doorMounted) {

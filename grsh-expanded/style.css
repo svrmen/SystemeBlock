@@ -74,5 +74,11 @@ svg .s-AVR_PLC { fill: #e8f4f1; stroke: #077e73; stroke-width: 1.5; }
 .layout-drawing .s-COLUMN_GRIP:hover, .layout-drawing .s-COLUMN_GRIP:focus-visible { fill: #00b39c65; outline: none; }
 .layout-drawing .column-drop-guide { pointer-events: none; stroke: #008477; stroke-width: 3px; vector-effect: non-scaling-stroke; }
 .layout-drawing .column-drop-guide[visibility="hidden"] { display: none; }
+.layout-drawing .layout-drag-preview { pointer-events: none; opacity: .8; }
+.layout-drawing .device-drop-guide { pointer-events: none; fill: #00a38a28; stroke: #008477; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.layout-drawing .device-drop-guide.is-invalid { fill: #b94a4024; stroke: #b94a40; }
+.layout-drawing .s-HIT { touch-action: none; }
+.layout-drawing .s-PLATE_HIT { fill: transparent; stroke: none; cursor: grab; touch-action: none; }
+.layout-drawing .s-PLATE_HIT:hover, .layout-drawing .s-PLATE_HIT:focus-visible { fill: #087e7418; stroke: #087e74; stroke-width: 3; }
 .layout-drawing.is-reordering, .layout-drawing.is-reordering * { cursor: grabbing !important; }
 .layout-drawing .s-HIT:hover, .layout-drawing .s-HIT:focus { fill: #08a38b33; stroke: #087e74; stroke-width: 4; }

@@ -1,7 +1,6 @@
 import {ARTICLE_INDEX} from './article-index.mjs';
-import {FAMILIES} from './catalog.mjs';
+import {ccbCatalogCode,ccbLevels,FAMILIES} from './catalog.mjs';
 import {isModular,modularReference} from './modular.mjs';
-const ccbLevels={36:'F',50:'N',100:'S',150:'L'};
 const acbLevels={ACB1:'N',ACB2:'H',ACB3:'H'};
 const acbCapacity={ACB1:50,ACB2:100,ACB3:150};
 const acbCapacity690={ACB1:35,ACB2:75,ACB3:120};
@@ -21,10 +20,7 @@ export function article(d){
   return record?{...record,baseMount:'fixed',included:record.residualMa?'АВДТ на DIN-рейку':'Автоматический выключатель на DIN-рейку'}:null;
  }
  if(d.frame.startsWith('CCB')){
- const level=breakingLevel(d),trip={'TM-D':'L','SystemeLogic 2.2':'22L','SystemeLogic 2.3':'23L',
-  'SystemeLogic 1.3M':'13M','SystemeLogic 2.3M':'23M','SystemeLogic 5.2E':'52E','SystemeLogic 5.3E':'53E'}[d.trip];
- const base=`SPC${d.frame.slice(3)}${level}${String(d.tripRating).padStart(3,'0')}${trip}${d.poles}DF`;
- const code=d.kind==='switch'?null:([base+'C',base].find(s=>ARTICLE_INDEX[s]));
+ const code=ccbCatalogCode(d);
  return code?{code,...ARTICLE_INDEX[code],included:'Аппарат в сборе с расцепителем',baseMount:'fixed'}:null;
  }
  if(d.frame.startsWith('ACB')){
@@ -48,7 +44,13 @@ export function tripNominals(d) {
  return [...available,nominal];
 }
 
-export function accessoryRows(d){const r=[],add=(code,name,qty=1)=>r.push({ref:code&&ARTICLE_INDEX[code]?code:'Уточнить',name:d.name+' · '+name,qty,unit:'шт',source:ARTICLE_INDEX[code]?.source||'Проверить применимость'});if(d.frame.startsWith('ACB'))return r;const small=Number(d.frame.slice(3))<=250,suffix=small?'01-02':'04-06';if(d.motor){const code=small&&d.mount!=='fixed'?null:`SPC-MA2-${suffix}`;add(code,'Мотор-редуктор 230 В AC / 220 В DC')}
+export function accessoryRows(d){const r=[],add=(code,name,qty=1)=>r.push({ref:code&&ARTICLE_INDEX[code]?code:'Уточнить',name:d.name+' · '+name,qty,unit:'шт',source:ARTICLE_INDEX[code]?.source||'Проверить применимость'});if(d.frame.startsWith('ACB'))return r;const small=Number(d.frame.slice(3))<=250,suffix=small?'01-02':'04-06';
+ if(d.motor){
+  if(small&&d.mount!=='fixed'){
+   const code=d.frame==='CCB250'?'LV431541':'LV429434';
+   add([220,230,240].includes(Number(d.controlVoltage??220))?code:null,'Мотор-редуктор пружинный Schneider Electric 220–240 В AC');
+  }else add(`SPC-MA2-${suffix}`,'Мотор-редуктор 230 В AC / 220 В DC');
+ }
  if(d.mx)add('SPC-MXA2-01-06','MX 220 В AC');if(d.mn)add('SPC-MNA2-01-06','MN 220 В AC');if(d.of)add('SPC-OFSD-01-06','Контакт OF',d.of);if(d.sd)add('SPC-OFSD-01-06','Контакт SD');if(d.sde){add('SPC-OFSD-01-06','Контакт SDE');if(d.trip==='TM-D'||d.trip.includes('2.'))add('SPC-SDE-A','Адаптер SDE')}
  if(d.mount!=='fixed')add(`SPC-${d.mount==='plug'?'PIK':'DOK'}${d.poles}-${suffix}`,'Комплект '+(d.mount==='plug'?'втычного':'выдвижного')+' исполнения');return r;
 }

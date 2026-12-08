@@ -1,5 +1,5 @@
 import {sections} from './core.mjs';
-import {mountLabel} from './catalog.mjs';
+import {mountLabel,supportsIfm} from './catalog.mjs';
 import {article,breakingCapacity} from './references.mjs';
 import {isModular,modularReference} from './modular.mjs';
 import {avrControllerName,breakerLabels,conductorMarks,drawing,sourceLead,symbol,tieHalfLength,transformerSymbol} from './drawing.mjs';
@@ -198,7 +198,7 @@ function deviceRows(p) {
 function accessoryText(d){
  const packing=d.frame.startsWith('ACB')?article(d):null;
  if(packing?.contacts)return `MCH, XF, MX, ${packing.contacts} x OF`;
- return [d.mx&&'MX',d.mn&&'MN',d.of>0&&(d.of===1?'OF':`${d.of} x OF`),d.sd&&'SD',d.sde&&'SDE',d.comm&&'IFM'].filter(Boolean).join(', ');
+ return [d.mx&&'MX',d.mn&&'MN',d.of>0&&(d.of===1?'OF':`${d.of} x OF`),d.sd&&'SD',d.sde&&'SDE',d.comm&&supportsIfm(d)&&'IFM'].filter(Boolean).join(', ');
 }
 
 function drawDeviceBranch(g,d,x,from,to,incoming,width){
