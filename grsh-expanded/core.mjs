@@ -4,9 +4,9 @@ import {ccbInputGroup,ccbGroupPose,ccbGroupRoutes,ccbEdgeLevels,ccbEdgeArrangeme
 import {busCompartmentX,busStripZ,cableCompartmentX,columnWidth,compartmentChoices,frameParts,mainFrameX,planMainBuses,prepareCompartments,reserveBus,riserPosition} from './cabinet-routing.mjs';
 export {columnWidth,compartmentChoices};
 import {faceDepth,COMMON_FACE_DEPTH} from './plastrons.mjs';
-import {article,accessoryRows} from './references.mjs';
+import {article,accessoryRows,breakingCapacity} from './references.mjs';
 import {transformerBreaker,transformerData} from './power-source.mjs';
-import {FAMILIES,moduleRule,deviceSize,deviceIssues,deviceTripTypes,selectBus,busLabel,busOptions,mountLabel,supportsIfm} from './catalog.mjs';
+import {FAMILIES,moduleRule,deviceSize,deviceIssues,deviceTripTypes,selectBus,busLabel,busOptions,mountLabel,supportsIfm,ccbLevels} from './catalog.mjs';
 import {DIN_PLATE_HEIGHT,DIN_PLATE_WIDTH,DIN_RAIL_DEPTH,DIN_RAIL_HEIGHT,DIN_WIDTH,isModular,
  modularDevice,modularReference,modularSpan,polePitch} from './modular.mjs';
 import {horizontalIntegratedIncomer,mixedAcb1BusWidth,mixedAcb1Feeder,mixedAcb1UsesLeft,stackedAcb1Feeder,
@@ -97,7 +97,84 @@ export function planRisers(p){
  normalizeColumns(p);
  return {plans,compact,problems};
 }
-export function newDevice(p,role='feeder',section=1){const nominal=role==='feeder'?250:Number(p.settings.mainCurrent),frame=role==='feeder'?'CCB250':nominal>=4000?'ACB3':nominal>1600?'ACB2':'ACB1',verticalFeeder=role==='feeder'&&p.settings.form==='2b'&&nominal<=250,avr=p.settings.scheme!=='one'&&p.settings.avr&&['incoming','tie'].includes(role);return {id:'Q'+p.next++,name:nextDeviceName(p,role,section),autoName:true,role,section,frame,kind:'breaker',rating:nominal,tripRating:nominal,trip:FAMILIES[frame].trips[0],poles:p.settings.poles,mount:role==='feeder'?'fixed':'drawout',orientation:role==='feeder'?(verticalFeeder?'vertical':'horizontal'):'vertical',supply:p.settings.incoming,outlet:p.settings.outgoing,motor:avr,controlVoltage:220,mx:false,mn:false,of:avr?2:0,...(avr?{avrDefaults:{motor:false,of:0}}:{}),sd:false,sde:false,comm:false,upstream:false,upstreamFrame:'SD',upstreamRating:250,columnId:null,slot:0,lane:0,article:'',icu:50,connection:nominal===6300?'V':'H',customSize:null};}
+export function newDevice(p,role='feeder',section=1){
+ const feeder=role==='feeder',nominal=feeder?250:Number(p.settings.mainCurrent);
+ const frame=feeder?'CCB250':nominal>=4000?'ACB3':nominal>1600?'ACB2':'ACB1';
+ const avr=p.settings.scheme!=='one'&&p.settings.avr&&['incoming','tie'].includes(role);
+ const d={id:'Q'+p.next++,name:nextDeviceName(p,role,section),autoName:true,role,section,frame,kind:'breaker',
+  rating:nominal,tripRating:nominal,trip:FAMILIES[frame].trips[0],poles:p.settings.poles,mount:feeder?'fixed':'drawout',
+  orientation:feeder&&p.settings.form!=='2b'?'horizontal':'vertical',supply:p.settings.incoming,outlet:p.settings.outgoing,
+  motor:avr,controlVoltage:220,mx:false,mn:false,of:avr?2:0,...(avr?{avrDefaults:{motor:false,of:0}}:{}),
+  sd:false,sde:false,comm:false,upstream:false,upstreamFrame:'SD',upstreamRating:250,columnId:null,slot:0,lane:0,
+  article:'',icu:50,connection:nominal===6300?'V':'H',customSize:null};
+ if(feeder)setDeviceFrame(p,d,frame);
+ return d;
+}
+
+// Project preferences are seeds, never a migration of stored or manually edited apparatus.
+export function setDeviceFrame(p,d,frame){
+ const f=FAMILIES[frame],ccb=f.family==='CCB';
+ const rating=ccb?Number(frame.slice(3)):f.ratings[0];
+ const saved=p.devices.some(item=>item.id===d.id);
+ const sameCcb=ccb&&FAMILIES[d.frame]?.family==='CCB';
+ const priorIcu=sameCcb?d.icu:50;
+ const priorMount=(saved||sameCcb)&&f.mounts.includes(d.mount)?d.mount:f.mounts[0];
+ Object.assign(d,{frame,poles:d.poles===4?4:3,rating,tripRating:rating,kind:frame==='SD'?'switch':'breaker',
+  trip:ccb?(rating<=250?'SystemeLogic 2.2':'SystemeLogic 2.3'):f.trips[0],
+  mount:priorMount,icu:ccb&&Object.hasOwn(ccbLevels,priorIcu)?Number(priorIcu):50,article:''});
+ if(f.family==='ACB')d.orientation='vertical';
+ delete d.catalogCode;
+ if(!saved)Object.assign(d,feederSelection(p,d).patch);
+}
+
+export function feederSelection(p,d){
+ const patch={},skipped=[],family=FAMILIES[d.frame]?.family;
+ if(d.role!=='feeder'||d.kind!=='breaker'||!['CCB','ACB'].includes(family))return {patch,skipped};
+ const {feederIcu:icu,feederMount:mount}=p.settings;
+ const voltage=p.survey?.voltage||400;
+ if(icu&&Object.hasOwn(ccbLevels,icu)){
+  const variant=family==='CCB'?{...d,icu:Number(icu)}:d;
+  if(breakingCapacity(variant,voltage)!==Number(icu)||!article(variant))skipped.push('Icu');
+  else if(family==='CCB'&&d.icu!==Number(icu))patch.icu=Number(icu);
+ }
+ if(mount&&mount!==d.mount&&Object.hasOwn(mountLabel,mount)){
+  const variant={...d,...patch,mount};
+  if(!FAMILIES[d.frame].mounts.includes(mount)||!article(variant)||
+     (family==='CCB'&&mount!=='fixed'&&accessoryRows(variant).some(r=>r.ref==='Уточнить')))skipped.push('исполнение');
+  else patch.mount=mount;
+ }
+ if(Object.keys(patch).length)patch.article='';
+ return {patch,skipped};
+}
+
+export function feederSelectionPlan(p){
+ const choices=[],blockedRows=new Set();
+ if(!p.settings.feederIcu&&!p.settings.feederMount)return {changes:[],skipped:[]};
+ for(const d of p.devices){
+  const {patch,skipped}=feederSelection(p,d);
+  if(!skipped.length&&!Object.keys(patch).length)continue;
+  const row=d.columnId&&moduleRule(d,p.settings.form).capacity>1?d.columnId+':'+d.slot:null;
+  if(row&&skipped.includes('исполнение'))blockedRows.add(row);
+  choices.push({d,patch,skipped,row});
+ }
+ const changes=[],skipped=[];
+ for(const {d,patch,skipped:fields,row} of choices){
+  // A shared plate cannot end up with incompatible mounting types.
+  if(patch.mount&&blockedRows.has(row)){
+   delete patch.mount;
+   fields.push('исполнение общей платы');
+  }
+  if(fields.length)skipped.push(d.name+' ('+fields.join(', ')+')');
+  if(patch.mount||patch.icu)changes.push({d,patch});
+ }
+ return {changes,skipped};
+}
+
+export function applyFeederSelection(p){
+ const {changes,skipped}=feederSelectionPlan(p);
+ for(const {d,patch} of changes)Object.assign(d,patch);
+ return {changed:changes.length,skipped};
+}
 export function applyDeviceDefaults(p){
  if(p.settings.scheme==='one')p.settings.avr=false;
  for(const d of p.devices){

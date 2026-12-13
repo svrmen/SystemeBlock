@@ -82,3 +82,10 @@ svg .s-AVR_PLC { fill: #e8f4f1; stroke: #077e73; stroke-width: 1.5; }
 .layout-drawing .s-PLATE_HIT:hover, .layout-drawing .s-PLATE_HIT:focus-visible { fill: #087e7418; stroke: #087e74; stroke-width: 3; }
 .layout-drawing.is-reordering, .layout-drawing.is-reordering * { cursor: grabbing !important; }
 .layout-drawing .s-HIT:hover, .layout-drawing .s-HIT:focus { fill: #08a38b33; stroke: #087e74; stroke-width: 4; }
+.quick-settings.feeder-presets { flex-wrap: wrap; gap: 7px 14px; white-space: normal; font-size: 12px; }
+.feeder-presets #quickFeederIcu { min-width: 70px; }
+.feeder-presets button { padding: 7px 11px; }
+.feeder-presets span { color: #536f7e; font-size: 11px; }
+.feeder-presets details { max-width: 100%; color: #865316; overflow-wrap: anywhere; }
+.feeder-presets details[open] { flex-basis: 100%; max-height: 100px; overflow: auto; }
+.feeder-presets summary { cursor: pointer; font-weight: 600; }
