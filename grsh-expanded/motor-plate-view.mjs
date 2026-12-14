@@ -6,6 +6,7 @@ import {motorPlate,motorByRef} from './motor-chain.mjs';
 // projection, 3D and DXF. Icons are schematic; they are not hole patterns.
 const clean=s=>String(s??'').replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim();
 const mark=(a)=>clean(a.label);
+const partTitle=a=>a.title;
 const sizeTag=a=>[a.w,a.h,a.d].map(n=>Number(n.toFixed(1))).join(' × ')+' мм';
 const ratingTag=a=>{
  const part=motorByRef(a.ref);
@@ -13,6 +14,8 @@ const ratingTag=a=>{
  return [part.a+' А',...(a.kind==='starter'?[String(part.kw).replace('.',',')+' кВт']:[]),sizeTag(a)].join(' · ');
 };
 const group=(project,c)=>motorPlate(project,c);
+const plateKey=p=>[p.kind??'',p.x,p.y,p.w,p.h].join(':');
+function plateGroups(items){const buckets=new Map();for(const a of items){const k=plateKey(a.plate);if(!buckets.has(k))buckets.set(k,[]);buckets.get(k).push(a);}return [...buckets.values()];}
 const plane=(items)=>Math.max(385,...items.map(a=>a.d+63));
 const text=(g,x,y,w,s,h,id,smart=false)=>{
  const value=clean(s);if(!value)return;
@@ -21,17 +24,27 @@ const text=(g,x,y,w,s,h,id,smart=false)=>{
 };
 // Physical geometry stays grouped by the cabinet in CAD. Click targets
 // belong to the owning QF even when an old project has a detached plate.
-function motorTarget(g,item){
- const key='motor:'+item.deviceId;
- g.objectLabels?.set(key,'Пуск двигателя · '+(g.objectLabels.get(item.deviceId)||item.deviceId));
+function targetKey(item,kind){
+ if(item.copyId&&!kind?.startsWith('plate:'))return 'motor-copy:'+item.copyId;
+ return 'motor:'+item.deviceId+(kind?':'+kind:':'+(item.kind==='starter'?'uz':'km'));
+}
+function motorTarget(g,item,kind){
+ const key=targetKey(item,kind);
+ const title=kind?.startsWith('plate:')?'Монтажная плата':item.copyId?'Резервный УПП':item.kind==='starter'?'Устройство плавного пуска':'Контактор';
+ g.objectLabels?.set(key,title+' · '+(item.label||g.objectLabels.get(item.deviceId)||item.deviceId));
  return key;
 }
+const plateTarget=(g,a)=>motorTarget(g,a,'plate:'+(a.plate.kind??'km'));
 function plateGraphic(g,c,items,x,y,smart=false){
+ for(const same of plateGroups(items))plateGraphicOnce(g,c,same,x,y,smart);
+}
+function plateGraphicOnce(g,c,items,x,y,smart=false){
  if(!items.length)return;
  const id=c.id,p=items[0].plate,firstPart=g.shapes.length;
  const box=(a,b,w,h,k)=>g.rect(x+a,y+b,w,h,k,id);
  box(p.x,p.y,p.w,p.h,smart?'SMART_RACK_FILL':'MOUNT');
  for(const edge of [p.x+12,p.x+p.w-20])box(edge,p.y+9,8,p.h-18,smart?'SMART_FRAME':'JAMB');
+ if(!smart){const t=plateTarget(g,items[0]);for(let i=firstPart;i<g.shapes.length;i++)g.shapes[i].motorTarget=t;g.rect(x+p.x,y+p.y,p.w,p.h,'HIT',t);}
  for(const a of items){
   const X=x+a.x,Y=y+a.y,W=a.w,H=a.h,isKm=a.kind==='contactor';
   const face=(u,v,w,h,l)=>g.rect(X+u*W,Y+v*H,w*W,h*H,l,id);
@@ -40,7 +53,7 @@ function plateGraphic(g,c,items,x,y,smart=false){
    face(0,0,1,1,'SMART_DEVICE_FILL');
    const font=Math.min(32,H*.19);
    text(g,X+5,Y+H*.3,W-10,mark(a),font,id,true);
-   text(g,X+5,Y+H*.5,W-10,a.title,font*.7,id,true);
+   text(g,X+5,Y+H*.5,W-10,partTitle(a),font*.7,id,true);
    text(g,X+5,Y+H*.7,W-10,ratingTag(a),font*.6,id,true);
    continue;
   }
@@ -91,18 +104,14 @@ function plateGraphic(g,c,items,x,y,smart=false){
    const free=above?
     a.y-Math.max(p.y,...items.filter(q=>q!==a&&q.y+q.h<=a.y+.001).map(q=>q.y+q.h)):
     Math.min(p.y+p.h,...items.filter(q=>q!==a&&q.y>=a.y+H-.001).map(q=>q.y))-a.y-H;
-   if(free>82){
+   if(free>82&&items.every(q=>q===a||q.x===a.x)){
     const first=above?Y-66:Y+H+33;
-    text(g,x+p.x+30,first,p.w-60,mark(a)+' · '+a.title,26,id);
+    text(g,x+p.x+30,first,p.w-60,mark(a)+' · '+partTitle(a),26,id);
     text(g,x+p.x+30,first+33,p.w-60,ratingTag(a),21,id);
+    g.rect(x+p.x+20,first-16,p.w-40,67,'HIT',motorTarget(g,a));
    }
   }
- }
- if(!smart){
-  const target=motorTarget(g,items[0]);
-  for(let i=firstPart;i<g.shapes.length;i++)g.shapes[i].motorTarget=target;
-  g.rect(x+p.x,y+p.y,p.w,p.h,'HIT',target);
-  for(const a of items)g.rect(x+a.x,y+a.y,a.w,a.h,'HIT',target);
+  if(!smart){const t=motorTarget(g,a);for(let i=firstShape;i<g.shapes.length;i++)g.shapes[i].motorTarget=t;g.rect(X,Y,W,H,'HIT',t);}
  }
 }
 
@@ -113,8 +122,7 @@ export function paintInternalMotors(g,project){
 
 export function paintSmartMotors(g,project,c,main,top){
  const items=group(project,c);if(!items.length)return false;
- const plate=items[0].plate;
- (g.smart.motorObstacles??=[]).push({x:main+plate.x,y:top+plate.y,w:plate.w,h:plate.h});
+ for(const same of plateGroups(items)){const plate=same[0].plate;(g.smart.motorObstacles??=[]).push({x:main+plate.x,y:top+plate.y,w:plate.w,h:plate.h});}
  plateGraphic(g,c,items,main,top,true);
  return true;
 }
@@ -127,14 +135,15 @@ export function paintMotorDetails(g,project,model,columnLabel){
  for(const c of project.columns){
   const items=group(project,c);
   if(!items.length)continue;
-  const first=items[0],plate=first.plate,id=c.id;
+  const first=items[0],id=c.id;
   const x=offset+36,y=g.frontBounds.top;
   const d=project.devices.find(a=>a.id===first.deviceId);
   text(g,x,67,c.width,columnLabel(project,c),35,id);
-  text(g,x,119,c.width,'Монтажная плата · '+plate.w+' × '+plate.h+' мм',29,id);
-  text(g,x,y+136,c.width,[d?.name,...items.map(mark)].filter(Boolean).join(' → '),36,id);
-  const q=first.breaker;
+  text(g,x,119,c.width,'Монтажная плата · '+plateGroups(items).map(same=>{const p=same[0].plate;return p.w+' × '+p.h+' мм';}).join(' / '),29,id);
+  text(g,x,y+136,c.width,[d?.name,...items.filter(a=>a.connected!==false&&!a.copyId).map(mark)].filter(Boolean).join(' → '),36,id);
+  const q=items.find(a=>a.breaker)?.breaker;
   if(q){
+   if(q.plate){const b=q.plate;g.rect(x+b.x,y+b.y,b.w,b.h,'MOUNT',id);}
    const X=x+q.x,Y=y+q.y,W=q.w,H=q.h;
    const horizontal=(q.orientation??d?.orientation)==='horizontal';
    const poles=(q.poles??d?.poles)===4?4:3;
@@ -161,9 +170,9 @@ export function paintMotorDetails(g,project,model,columnLabel){
   g.motorDetailPass=true;plateGraphic(g,c,items,x,y);delete g.motorDetailPass;
   // For bottom feeding the breaker can end below its own plate. Keep the
   // equipment schedule clear of its body and side labels on both projections.
-  const z=y+Math.max(1900,plate.y+plate.h,q?q.y+q.h:0);
+  const z=y+Math.max(1900,...items.map(a=>a.plate.y+a.plate.h),q?q.y+q.h:0);
   for(const [i,item] of items.entries()){
-   text(g,x,z+67+i*108,c.width,mark(item)+' · '+item.title,31,id);
+   text(g,x,z+67+i*108,c.width,mark(item)+' · '+partTitle(item),31,id);
    text(g,x,z+115+i*108,c.width,ratingTag(item),26,id);
    g.rect(x,z+43+i*108,c.width,95,'HIT',motorTarget(g,item));
   }
@@ -178,14 +187,23 @@ export function paintMotorPlan(g,project,model,left,y){
  for(const c of project.columns){
   const items=group(project,c);
   if(!items.length)continue;
-  const p=items[0].plate,id=c.id,X=left+mainFrameX(c),Y=y+model.depth-plane(items);
-  g.rect(X+p.x,Y-4,p.w,4,'MOUNT',id);
-  const x=Math.min(...items.map(a=>a.x)),right=Math.max(...items.map(a=>a.x+a.w));
-  const w=right-x,h=Math.max(...items.map(a=>a.d));
-  g.rect(X+x,Y,w,h,'DEVICE_CAP',id);
-  text(g,X+x+6,Y+h/2,w-12,items.map(mark).join(' / '),Math.min(25,h*.28),id);
-  g.rect(X+p.x,Y-4,p.w,4,'HIT',motorTarget(g,items[0]));
-  g.rect(X+x,Y,w,h,'HIT',motorTarget(g,items[0]));
+  const id=c.id,X=left+mainFrameX(c),Y=y+model.depth-plane(items);
+  const seen=new Set(), lanes=[];
+  for(const same of plateGroups(items)){const a=same[0],p=a.plate,k=[p.x,p.w].join(':');
+   if(seen.has(k))continue;seen.add(k);
+   g.rect(X+p.x,Y-4,p.w,4,'MOUNT',id);
+   g.rect(X+p.x,Y-4,p.w,4,'HIT',plateTarget(g,a));
+  }
+  for(const a of [...items].sort((a,b)=>a.x-b.x)){
+   const last=lanes.at(-1),end=a.x+a.w;
+   if(last&&a.x<last.right){last.right=Math.max(last.right,end);last.depth=Math.max(last.depth,a.d);last.items.push(a);}
+   else lanes.push({left:a.x,right:end,depth:a.d,items:[a]});
+  }
+  for(const {left,right,depth,items:parts} of lanes){
+   const w=right-left;g.rect(X+left,Y,w,depth,'DEVICE_CAP',id);
+   text(g,X+left+5,Y+depth/2,w-10,parts.map(mark).join(' / '),Math.min(25,depth*.28),id);
+   g.rect(X+left,Y,w,depth,'HIT',motorTarget(g,parts.find(a=>a.kind==='starter')??parts[0]));
+  }
  }
 }
 
@@ -193,11 +211,11 @@ export function withMotorSolids(p,model){
  const solids=[];
  for(const c of p.columns){
   const items=group(p,c);if(!items.length)continue;
-  const z=plane(items),p1=items[0].plate,x0=mainFrameX(c);
-  const block=(a,key,x,y,w,h,near,far)=>solids.push({category:key,id:c.id,motorMount:true,
-   motorTarget:'motor:'+items[0].deviceId,motorPart:a?.id??null,deviceId:a?.deviceId??null,x:x0+x+w/2,y:model.height-y-h/2,
+  const z=plane(items),x0=mainFrameX(c);
+  const block=(a,key,x,y,w,h,near,far,isPlate=false)=>solids.push({category:key,id:c.id,motorMount:true,
+   motorTarget:targetKey(a,isPlate?'plate:'+(a.plate.kind??'km'):null),motorPart:isPlate?null:a.id,deviceId:a.deviceId,x:x0+x+w/2,y:model.height-y-h/2,
    z:(near+far)/2,dep:far-near,w,h});
-  block(null,'plate',p1.x,p1.y,p1.w,p1.h,z,z+4);
+  for(const same of plateGroups(items)){const a=same[0],p=a.plate;block(a,'plate',p.x,p.y,p.w,p.h,z,z+4,true);}
   for(const a of items){
    const f=z-a.d;
    const box=(k,u,v,w,h,lo,hi)=>block(a,k,a.x+a.w*u,a.y+a.h*v,w*a.w,h*a.h,f+a.d*lo,f+a.d*hi);

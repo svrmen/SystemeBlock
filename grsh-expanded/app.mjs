@@ -1,4 +1,9 @@
-import {bindMotorFields,motorTab,motorFields,readMotorFields,motorFormErrors,assertMotorChains,allocateMotorColumn,motorOwner,motorPlateTravel,moveMotorPlate} from './motor-chain.mjs';
+import {copyMotorStarter} from './motor-copies.mjs';
+import {bindMotorCopyDrags,openMotorCopyEditor} from './motor-copy-ui.mjs';
+import {bindMotorFields,motorTab,motorFields,readMotorFields,motorFormErrors,assertMotorChains,allocateMotorColumn,motorOwner,motorPlateTravel,moveMotorPlate,suggestMotorPlates,setMotorPlates} from './motor-chain.mjs';
+import {motorLabel,motorPlate} from './motor-chain.mjs';
+import {motorByRef} from './motor-catalog.mjs';
+import {mainFrameX} from './cabinet-routing.mjs';
 import {modularPreview} from './layout-drawing.mjs';
 import {drawing as modularDrawing} from './drawing.mjs';
 import {article,breakingCapacity,tripNominals} from './references.mjs';
@@ -227,7 +232,7 @@ function render(){
   mountDrawing(surface,g);
   surface.onclick=e=>{
    const id=e.target.closest('[data-object]')?.dataset.object;
-   if(id?.startsWith('motor:'))return selectObject(id);
+   if(id?.startsWith('motor:')||id?.startsWith('motor-copy:'))return selectObject(id);
    const device=project.devices.find(d=>d.id===id);
    if(device)deviceDialog(device);
   };
@@ -259,6 +264,31 @@ function bindLayoutColumnControls(inspector) {
  details.querySelectorAll('[data-column-edit]').forEach(button=>button.onclick=()=>columnDialog(project.columns.find(c=>c.id===button.dataset.columnEdit)));
 }
 
+// Older cached SVG producers tagged each plate and both devices with the
+// cabinet or a common motor key. Upgrade just those body hits, never the
+// cabinet background or a valid typed part. Geometry remains unmodified.
+function ensureMotorBodyHits(g){
+ if(!g.frontBounds)return;
+ const known=new Set(g.shapes.filter(s=>s.layer==='HIT').map(s=>s.id));
+ const {left,top}=g.frontBounds;
+ for(const d of project.devices){
+  const chain=d.motorChain;if(!chain)continue;
+  const prefix='motor:'+d.id+':';
+  if(known.has(prefix+'km')&&(!chain.starter||known.has(prefix+'uz')))continue;
+  const c=project.columns.find(v=>v.id===chain.columnId);if(!c)continue;
+  for(const a of motorPlate(project,c)){
+   if(a.deviceId!==d.id||a.copyId)continue;
+   const key=prefix+(a.kind==='starter'?'uz':'km');
+   if(known.has(key))continue;
+   const x=left+mainFrameX(c)+a.x,y=top+a.y;
+   const old=g.shapes.find(s=>s.layer==='HIT'&&(s.id===c.id||s.id==='motor:'+d.id)&&
+    s.x===x&&s.y===y&&s.w===a.w&&s.h===a.h);
+   if(old)old.id=key;
+   else g.rect(x,y,a.w,a.h,'HIT',key);
+   known.add(key);g.objectLabels?.set(key,[a.label,a.title].filter(Boolean).join(' · '));
+  }
+ }
+}
 function renderDrawingView(surface) {
  const layout=view==='layout';
  if(layout&&!project.columns.length){
@@ -266,10 +296,11 @@ function renderDrawingView(surface) {
   return;
  }
  const geometry=layout?elevation(project,layoutView):schematic(project);
+ if(layout&&layoutView==='internal')ensureMotorBodyHits(geometry);
  surface.innerHTML=`<div class="zoom-drawing${layout?' layout-drawing':''}">${svg(geometry)}</div>`;
  surface.querySelectorAll('[data-object]').forEach(element=>{
   element.onclick=()=>selectObject(element.dataset.object);
-  element.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();selectObject(element.dataset.object);}};
+  element.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();selectObject(element.dataset.object);}};
  });
  mountDrawing(surface,geometry);
  if(layout)enableDrag(surface,geometry);
@@ -363,8 +394,81 @@ function motorDialog(d){
  $('#dialogBody [name="mcMode"]').focus({preventScroll:true});
 }
 
+// A product click edits one installed component only. Changing its SKU is
+// independent of placing a whole motor line or editing a cabinet.
+function motorComponentDialog(d,part){
+ const km=part==='km',key=km?'Km':'Uz';
+ const m=d?.motorChain;
+ if(!m||(!km&&!m.starter))return;
+ const mark=motorLabel(d,km?'contactor':'starter');
+ const title=(km?'Контактор':'Устройство плавного пуска')+' · '+mark;
+ const template=document.createElement('template');
+ template.innerHTML=motorFields(project,d);
+ const group=template.content.querySelector('[data-mc-group="'+key+'"]');
+ if(!group)return toast('Не удалось открыть карточку аппарата.');
+ editing=clone(d);selected=d.id;
+ const copy=!km&&typeof copyMotorStarter==='function'?'<button type="button" class="full" data-copy-uz>Копировать УПП рядом</button>':'';
+ showDialog('motor',title,'<div class="form-grid device-pane" data-pane="motorChain" data-mc-component="'+part+'">'+
+  group.outerHTML+'<div class="note full" aria-live="polite" data-mc-info></div>'+copy+
+  '<div class="full" id="formError" role="alert"></div></div>');
+ const pane=$('#dialogBody [data-mc-component]');
+ const field=k=>pane.querySelector('[name="mc'+key+k+'"]'),ref=field('Ref');
+ function refresh(){
+  const item=motorByRef(ref.value);
+  for(const axis of ['w','h','d']){
+   const input=field(axis.toUpperCase());
+   input.readOnly=!!item;input.required=!item;
+   if(item)input.value=item[axis];
+  }
+  pane.querySelector('[data-mc-info]').textContent=d.name+' · '+
+   (item?.description||'Габаритный контур без артикула');
+  $('#formError').replaceChildren();
+ }
+ ref.onchange=refresh;refresh();
+ const button=pane.querySelector('[data-copy-uz]');
+ if(button)button.onclick=()=>applyMotorComponent(pane,true);
+ ref.focus({preventScroll:true});
+}
+function applyMotorComponent(pane,copy=false){
+ if(!$('#editorForm').reportValidity())return;
+ const km=pane.dataset.mcComponent==='km',key=km?'Km':'Uz',field=km?'contactor':'softStarter';
+ const data=values(),ref=data['mc'+key+'Ref'],item=motorByRef(ref);
+ const replacement={ref};
+ for(const axis of ['w','h','d'])replacement[axis]=item?item[axis]:Number(data['mc'+key+axis.toUpperCase()]);
+ const draft=clone(editing);
+ draft.motorChain[field]=replacement;
+ const errors=motorFormErrors(project,draft,1);
+ const reject=text=>{$('#formError').className='error full';$('#formError').textContent=text;};
+ if(errors.length)return reject(errors.join(' '));
+ if(!change(p=>{
+  const d=p.devices.find(q=>q.id===draft.id);
+  if(!d?.motorChain)throw Error('Пусковая линия не найдена.');
+  d.motorChain[field]=draft.motorChain[field];
+  if(copy)copyMotorStarter(p,d.id);
+  const c=p.columns.find(v=>v.id===d.motorChain.columnId);
+  assertMotorChains(p);
+  if(!c||!motorPlate(p,c).some(a=>a.deviceId===d.id&&!a.copyId&&a.kind===(km?'contactor':'starter')))
+   throw Error('Аппарат не помещается на монтажной плате.');
+ }))return reject($('#toast').textContent||'Не удалось сохранить параметры аппарата.');
+ selected=draft.id;
+ $('#editor').close();
+ if(copy)toast('Резервное УПП размещено на той же плате без подключения. Перемещайте его мышью или стрелками.');
+}
+let submitMotorCopy;
+function showMotorCopy(id){
+ try{submitMotorCopy=openMotorCopyEditor(id,{getProject:()=>project,showDialog,change,toast});}
+ catch(error){toast(error.message);}
+}
 function selectObject(id){
- if(id?.startsWith('motor:'))return motorDialog(project.devices.find(d=>d.id===id.slice(6)));
+ if(id?.startsWith('motor-copy:'))return showMotorCopy(id.slice(11));
+ if(id?.startsWith('motor:')){
+  const [,owner,part,kind]=id.split(':');
+  const d=project.devices.find(a=>a.id===owner);
+  if(!d?.motorChain)return;
+  if(part==='plate')return motorPlateDialog(d,kind);
+  if(part==='km'||part==='uz')return motorComponentDialog(d,part);
+  return motorDialog(d);
+ }
  if(id.startsWith('add:')){const [,role,s]=id.split(':');return deviceDialog(null,role,+s);}
  if(id.startsWith('source:'))return inputSourceDialog(project.devices.find(d=>d.id===id.slice(7)));
  selected=id;
@@ -401,6 +505,102 @@ function inputSourceDialog(d){
  $('#dialogBody').onchange=update;
  update();
 }
+// Plate editing changes geometry only. Even in old projects we never
+// transfer a linked QF unless the user explicitly selects that operation.
+function motorPlateDialog(d,kind='km'){
+ if(!d?.motorChain)return;
+ const m=d.motorChain,host=project.columns.find(c=>c.id===m.columnId);
+ if(!host)return toast('Пусковая рама не найдена.');
+ selected=d.id;editing=clone(d);
+ const canAttach=!m.integrated&&d.frame.startsWith('CCB');
+ const names={qf:'Автомат',km:'Контактор',uz:'УПП'},ids={qf:'Qf',km:'Km',uz:'Uz'};
+ const initial=clone(m.plateLayout??suggestMotorPlates(project,d));
+ let rows=clone(initial);
+ const attach=canAttach?'<label class="full" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="plateAttach" style="width:auto">Перенести '+E(d.name)+' в эту раму со стороны шин</label>':'';
+ showDialog('motor','Монтажные платы · '+d.name,
+  '<div class="form-grid" data-motor-boards>'+attach+
+  '<div class="full" style="font-size:13px">1М = 50 мм. Начало 0М со стороны шин. Для изменения высоты и положения используйте стрелки в полях.</div>'+
+  '<div id="plateRows" class="full" style="display:grid;grid-template-columns:1.6fr 1fr 1fr;gap:8px;align-items:center"></div>'+
+  '<div class="full" style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" id="plateFit">Типовые размеры</button><button type="button" id="platePack">Сдвинуть вплотную</button></div>'+
+  '<div id="plateSummary" class="note full" aria-live="polite"></div><div class="full error" role="alert" id="formError" hidden></div></div>');
+ $('#dialogCaption').textContent='КОМПОНОВКА НКУ';
+ const submit=$('#editorForm [type="submit"]'),oldId=submit.id;
+ submit.id='plateApply';$('#editor').addEventListener('close',()=>{submit.id=oldId;},{once:true});
+ const isAttach=()=>Boolean($('#plateAttach')?.checked);
+ const problem=(message='')=>{const el=$('#formError');el.textContent=message;el.hidden=!message;};
+ function install(p){
+  const q=p.devices.find(v=>v.id===d.id),frame=p.columns.find(c=>c.id===host.id);
+  if(!q||!frame)throw Error('Пусковая линия не найдена.');
+  if(isAttach()){
+   const drop=deviceDragPlan(p,q,frame,0,false,{snap:false});
+   if(drop.error)throw Error(drop.error);
+   commitDeviceDrop(p,drop);
+  }
+  return q;
+ }
+ function update(){
+  const target=$('#plateSummary');
+  try{
+   const draft=clone(project),q=install(draft);
+   setMotorPlates(draft,q.id,rows);assertMotorChains(draft);
+   const maxEnd=Math.max(...Object.values(rows).map(r=>r.m+r.s));
+   const parts=Object.entries(rows).map(([k,r])=>names[k]+' '+r.m+'М ('+r.m*50+' мм)');
+   if(rows.uz){
+    const gap=((rows.uz.s+rows.uz.m/2)-(rows.km.s+rows.km.m/2))*50-(m.contactor.h+m.softStarter.h)/2;
+    parts.push('Зазор КМ – УПП '+String(gap).replace('.',',')+' мм');
+   }
+   target.textContent=parts.join(' · ')+' · В конце свободно '+(32-maxEnd)+'М';
+   problem();
+  }catch(e){target.textContent='';problem(e.message);}
+ }
+ function paint(){
+  const keys=['qf','km','uz'].filter(k=>rows[k]),out=$('#plateRows');
+  const label=(k,r,name,title,n)=>'<input type="number" id="plate'+ids[k]+name+'" min="'+n+'" max="'+(name==='M'?32:31)+'" step="1" required value="'+r+'" aria-label="'+names[k]+' · '+title+'">';
+  out.innerHTML='<b>Плата</b><b>Высота, М</b><b>Начало, М</b>'+keys.map(k=>
+   '<span style="font-weight:'+(k===kind?'700':'500')+'">'+names[k]+'</span>'+
+    label(k,rows[k].m,'M','Высота',1)+label(k,rows[k].s,'Slot','Начало',0)).join('');
+  for(const [i,k] of keys.entries()){
+   const input=$('#plate'+ids[k]+'M'),slot=$('#plate'+ids[k]+'Slot');
+   input.oninput=()=>{
+    if(!input.value)return;
+    const was=rows[k].m;rows[k].m=input.valueAsNumber;
+    // Keep an adjacent stack seated when shrinking a board. Isolated
+    // boards retain their independent positions.
+    if(Number.isInteger(rows[k].m)&&rows[k].m>0&&rows[k].m<=32){
+     const delta=rows[k].m-was;
+     for(let j=i+1;j<keys.length;j++){
+      const prev=rows[keys[j-1]],next=rows[keys[j]];
+      if(next.s!==prev.s+prev.m-delta)break;
+      next.s+=delta;$('#plate'+ids[keys[j]]+'Slot').value=next.s;
+     }
+    }
+    update();
+   };
+   slot.oninput=()=>{if(slot.value){rows[k].s=slot.valueAsNumber;update();}};
+  }
+  update();
+ }
+ function fit(){
+  try{
+   const draft=clone(project),q=install(draft);
+   rows=suggestMotorPlates(draft,q);paint();
+  }catch(e){problem(e.message);}
+ }
+ $('#plateAttach')?.addEventListener('change',()=>{if(isAttach())fit();else{rows=clone(initial);paint();}});
+ $('#plateFit').onclick=fit;
+ $('#platePack').onclick=()=>{
+  let end=0;
+  for(const k of ['qf','km','uz'])if(rows[k]){rows[k].s=end;end+=rows[k].m;}
+  paint();
+ };
+ $('#plateRows').applyPlateEdit=()=>{
+  if(!$('#editorForm').reportValidity())return;
+  if(!change(p=>{install(p);setMotorPlates(p,d.id,rows);assertMotorChains(p);}))return problem($('#toast').textContent);
+  $('#editor').close();
+ };
+ paint();
+ $('#plate'+ids[kind]+'M')?.focus({preventScroll:true});
+}
 function applyAvrMove(id,slot,focus=false){
  selected=id;
  if(!change(p=>moveAvrAssembly(p,id,slot))){inspector();return;}
@@ -408,6 +608,7 @@ function applyAvrMove(id,slot,focus=false){
 }
 function enableDrag(surface,{frontBounds:bounds,columnGrip:grip,columnGroups:groups,avrGrip}) {
  const root=surface.querySelector('.layout-drawing svg');
+ if(layoutView==='internal')bindMotorCopyDrags(root,{getProject:()=>project,change,toast});
  const overlay=(tag,name)=>{
   const element=document.createElementNS(root.namespaceURI,tag);
   element.setAttribute('class',name);
@@ -437,38 +638,50 @@ function enableDrag(surface,{frontBounds:bounds,columnGrip:grip,columnGroups:gro
  }
  // Moving the mounting group is distinct from moving the QF or its entire
  // cabinet. An ordinary click on the plate or either component still edits it.
+ if(layoutView==='internal')for(const el of root.querySelectorAll('[data-plate]')){
+  const q=project.devices.find(a=>a.id===el.dataset.plate);
+  if(!q?.motorChain?.integrated)continue;
+  el.onclick=()=>motorPlateDialog(q,'qf');
+  el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();motorPlateDialog(q,'qf');}};
+ }
  const motorHit='[data-object^="motor:"]';
  if(layoutView==='internal')for(const el of root.querySelectorAll(motorHit)){
   el.style.cursor='grab';
   el.setAttribute('aria-keyshortcuts','ArrowUp ArrowDown Home End');
   const label=el.getAttribute('aria-label')||'Пуск двигателя';
   const title=document.createElementNS(root.namespaceURI,'title');
-  title.textContent=label+'. Нажмите для настройки. Тяните плату по вертикали или нажимайте ↑ / ↓ (1 мм), Shift + ↑ / ↓ (10 мм).';
+  title.textContent=label+'. Щелчок — настройка, перетаскивание или ↑ / ↓ — перемещение платы.';
   el.setAttribute('aria-label',title.textContent);
   el.append(title);
  }
  function motorGrip(el){
   if(layoutView!=='internal'||!el.matches(motorHit))return null;
-  const key=el.dataset.object,id=key.slice(6),d=project.devices.find(a=>a.id===id);
-  const range=motorPlateTravel(project,d);
+  const key=el.dataset.object,[,id,part,board]=key.split(':'),d=project.devices.find(a=>a.id===id);
+  const kind=(part==='plate'?board:part)==='uz'?'uz':'km';
+  const range=motorPlateTravel(project,d,kind);
   if(!range)return null;
-  const selector='[data-motor-part="'+CSS.escape(key)+'"]';
-  const box=root.querySelector('.s-MOUNT'+selector)?.getBBox();
+  const prefix='motor:'+id,tag=v=>'[data-motor-part="'+CSS.escape(v)+'"]';
+  const plate=tag(prefix+':plate:'+(range.steps?kind:'km'));
+  const box=root.querySelector('.s-MOUNT'+plate+',.s-MOUNT'+tag(prefix))?.getBBox();
+  const tags=[plate,tag(prefix),...(range.steps?[tag(prefix+':'+kind)]:[tag(prefix+':km'),tag(prefix+':uz')])];
+  if(!range.steps||kind==='uz')for(const extra of d.motorChain.softStarterCopies??[])tags.push(tag('motor-copy:'+extra.id));
+  const selector=tags.join(',');
   if(!box)return null;
   // Old detached boards occupied the entire bay. Their first movement
   // compacts the empty margins only; the centered KM and STS stay together.
-  const trim=d.motorChain.directFeed||Number.isFinite(d.motorChain.plateOffsetMm)?0:range.max;
+  const trim=range.steps||d.motorChain.directFeed||Number.isFinite(d.motorChain.plateOffsetMm)?0:range.max;
   const inset=trim?(range.direction===1?range.offset:trim-range.offset):0;
-  return {...range,selector,key,id,trim,inset,column:d.motorChain.columnId,x:box.x,y:box.y+inset,w:box.width,h:box.height-trim};
+  return {...range,selector,key,id,kind,trim,inset,column:d.motorChain.columnId,x:box.x,y:box.y+inset,w:box.width,h:box.height-trim};
  }
  function motorDrop(m,dy){
-  const next=Math.max(m.min,Math.min(m.max,m.offset+m.direction*Math.round(dy)));
+  const desired=Math.max(m.min,Math.min(m.max,m.offset+m.direction*Math.round(dy)));
+  const next=m.steps?m.steps.reduce((a,b)=>Math.abs(a-desired)<=Math.abs(b-desired)?a:b):desired;
   return {next,dy:(next-m.offset)*m.direction};
  }
  function commitMotor(m,next,focus=false){
-  if(next!==m.offset&&!change(p=>moveMotorPlate(p,m.id,next)))return;
+  if(next!==m.offset&&!change(p=>moveMotorPlate(p,m.id,next,m.kind)))return;
   if(focus)surface.querySelector('[data-object="'+CSS.escape(m.key)+'"]')?.focus({preventScroll:true});
-  if(m.max===m.min)return toast('Плата занимает всю доступную высоту с учётом зазоров.');
+  if(m.max===m.min)return toast('Место занято. Нажмите на край платы, чтобы изменить высоту или сблизить платы.');
   const pos='Смещение платы '+next+' мм. Доступный ход: '+m.min+'–'+m.max+' мм.';
   toast(next===m.offset?'Граница перемещения. '+pos:pos);
  }
@@ -607,7 +820,7 @@ function enableDrag(surface,{frontBounds:bounds,columnGrip:grip,columnGroups:gro
   if(e.target.matches(motorHit)&&['ArrowUp','ArrowDown','Home','End'].includes(e.key)){
    const m=motorGrip(e.target);if(!m)return;
    e.preventDefault();
-   const step=e.shiftKey?10:1;
+   const step=m.steps?(e.shiftKey?100:50):(e.shiftKey?10:1);
    const dy=e.key==='Home'?-Infinity:e.key==='End'?Infinity:e.key==='ArrowUp'?-step:step;
    commitMotor(m,motorDrop(m,dy).next,true);
    return;
@@ -877,7 +1090,11 @@ function editChangesPlacement(before,after,form){
 }
 $('#editorForm').onsubmit=e=>{
  e.preventDefault();
+ if(dialogMode==='motorCopy')return submitMotorCopy?.();
  if(dialogMode==='motor'){
+  if($('#plateRows')?.applyPlateEdit)return $('#plateRows').applyPlateEdit();
+  const component=$('#dialogBody [data-mc-component]');
+  if(component)return applyMotorComponent(component);
   readMotorFields(editing,values(),{apply:true});
   const errors=motorFormErrors(project,editing,1);
   if(errors.length){$('#formError').innerHTML='<div class="error">'+errors.map(E).join('<br>')+'</div>';return;}

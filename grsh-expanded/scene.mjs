@@ -10,7 +10,31 @@ import {buildCabinetView} from './core.mjs';
 import {CAD_AXES} from './coordinates.mjs';
 import {FAMILIES} from './catalog.mjs';
 const cadCache=new Map();
-function cad(model){if(!cadCache.has(model))cadCache.set(model,fetch('./models/'+model+'.json.gz').then(async r=>{if(!r.ok||!r.body)throw Error('Не удалось загрузить CAD '+model);return new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).json()}).then(data=>{const group=new THREE.Group(),center=data.min.map((v,i)=>(v+data.max[i])/2),matrix=new THREE.Matrix4().set(...CAD_AXES[model]);for(const part of data.meshes){if(!part.position.length||!part.index.length)continue;const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(part.position,3));if(part.normal?.length)geo.setAttribute('normal',new THREE.Float32BufferAttribute(part.normal,3));geo.setIndex(part.index);geo.translate(-center[0],-center[1],-center[2]);geo.applyMatrix4(matrix);if(!part.normal?.length)geo.computeVertexNormals();const molded=model.startsWith('CCB')&&!/(BZ|BLUE|GREEN|RED|ORANGE|YELLOW|WHITE)/i.test(part.name||''),color=molded?new THREE.Color(0x343b40):part.color?.length===3?new THREE.Color(...part.color):new THREE.Color(0x747d80),mesh=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color,metalness:.08,roughness:.52}));mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.shared=true;group.add(mesh)}return group}));return cadCache.get(model)}
+const DETAIL_TIMEOUT=16000;
+function cad(model){
+ if(cadCache.has(model))return cadCache.get(model);
+ const controller=new AbortController();
+ let timer;
+ const deadline=new Promise((_,reject)=>{
+  timer=setTimeout(()=>{controller.abort();reject(Error('CAD timeout: '+model));},DETAIL_TIMEOUT);
+ });
+ const asset=fetch('./models/'+model+'.json.gz',{signal:controller.signal}).then(async r=>{
+  if(!r.ok)throw Error('Не удалось загрузить CAD '+model);
+  const bytes=new Uint8Array(await r.arrayBuffer());
+  // Some servers already decode the asset via Content-Encoding.
+  const body=bytes[0]===31&&bytes[1]===139?new Response(bytes).body.pipeThrough(new DecompressionStream('gzip')):bytes;
+  return new Response(body).json();
+ });
+ const pending=Promise.race([asset,deadline]).then(data=>{
+  const group=new THREE.Group(),center=data.min.map((v,i)=>(v+data.max[i])/2),matrix=new THREE.Matrix4().set(...CAD_AXES[model]);for(const part of data.meshes){if(!part.position.length||!part.index.length)continue;const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(part.position,3));if(part.normal?.length)geo.setAttribute('normal',new THREE.Float32BufferAttribute(part.normal,3));geo.setIndex(part.index);geo.translate(-center[0],-center[1],-center[2]);geo.applyMatrix4(matrix);if(!part.normal?.length)geo.computeVertexNormals();const molded=model.startsWith('CCB')&&!/(BZ|BLUE|GREEN|RED|ORANGE|YELLOW|WHITE)/i.test(part.name||''),color=molded?new THREE.Color(0x343b40):part.color?.length===3?new THREE.Color(...part.color):new THREE.Color(0x747d80),mesh=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color,metalness:.08,roughness:.52}));mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.shared=true;group.add(mesh)}if(!group.children.length)throw Error('Пустая модель '+model);
+  return group;
+ }).catch(error=>{
+  if(cadCache.get(model)===pending)cadCache.delete(model);
+  throw error;
+ }).finally(()=>clearTimeout(timer));
+ cadCache.set(model,pending);
+ return pending;
+}
 function labelTexture(text){const c=document.createElement('canvas');c.width=512;c.height=128;const x=c.getContext('2d');x.fillStyle='#e7eceb';x.fillRect(0,0,512,128);x.fillStyle='#193842';x.font='500 35px Segoe UI';x.fillText(text,20,58);x.fillStyle='#008d78';x.fillRect(20,88,105,7);return new THREE.CanvasTexture(c);}
 function brandTexture(){const c=document.createElement('canvas');c.width=512;c.height=150;const x=c.getContext('2d');x.fillStyle='#303638';x.fillRect(0,0,512,150);x.fillStyle='#fff';x.font='600 47px Segoe UI';x.fillText('Systeme',28,66);x.font='600 42px Segoe UI';x.fillText('Electric',28,119);x.fillStyle='#12a88d';x.fillRect(350,23,125,10);return new THREE.CanvasTexture(c);}
 export function createScene(container,p,onSelect,mode='inside',showLabels=false,showPlastrons=false,previewOptions={}){
@@ -24,7 +48,7 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
  if(opposed){group1.position.x=opposed.offset1;group2.rotation.y=Math.PI;group2.position.set(opposed.offset2+g.width,0,opposed.gap);}
  const groupFor=b=>opposed?(b.previewSection===2||b.x>=opposed.cut?group2:group1):rootModel;
  const materials={frame:new THREE.MeshStandardMaterial({color:0xa8b5ba,metalness:.65,roughness:.38}),plinth:new THREE.MeshStandardMaterial({color:0x383e42,metalness:.35,roughness:.5}),roof:new THREE.MeshStandardMaterial({color:0xc8cdcb,metalness:.28,roughness:.55}),vent:new THREE.MeshStandardMaterial({color:0x343a3d,metalness:.45,roughness:.52}),door:new THREE.MeshStandardMaterial({color:0xc5c7c4,metalness:.12,roughness:.38}),back:new THREE.MeshStandardMaterial({color:0xdde3df,metalness:.18,roughness:.45}),cable:new THREE.MeshStandardMaterial({color:0x303438,roughness:.86}),plate:new THREE.MeshStandardMaterial({color:0xaebbbf,metalness:.75,roughness:.4}),copper:new THREE.MeshStandardMaterial({color:0xc48650,metalness:.92,roughness:.28}),device:new THREE.MeshStandardMaterial({color:0xa7adae,metalness:.08,roughness:.55}),deviceMolded:new THREE.MeshStandardMaterial({color:0x4b5357,metalness:.1,roughness:.52}),deviceBlack:new THREE.MeshStandardMaterial({color:0x20282c,metalness:.05,roughness:.5}),deviceBlue:new THREE.MeshStandardMaterial({color:0x183b58,metalness:.08,roughness:.42}),upstream:new THREE.MeshStandardMaterial({color:0x8f9799,roughness:.55})};
- const dimensions=document.createElement('div');dimensions.className='scene-dimensions';dimensions.textContent=`Ширина ${g.width} · высота 2300 (2200 + цоколь 100) · глубина ${g.depth===1000?'600 + 400 = 1000':g.depth} мм | Фасад: секция 1 слева`;container.append(dimensions);const loading=document.createElement('div');loading.className='loading';loading.textContent='Загрузка детальных моделей аппаратов…';container.append(loading);let alive=true,pending=0,loaded=0;const pick=[];const doors=[];const labels=[];const plastronObjects=[];
+ const dimensions=document.createElement('div');dimensions.className='scene-dimensions';dimensions.textContent=`Ширина ${g.width} · высота 2300 (2200 + цоколь 100) · глубина ${g.depth===1000?'600 + 400 = 1000':g.depth} мм | Фасад: секция 1 слева`;container.append(dimensions);const loading=document.createElement('div');loading.className='loading';loading.setAttribute('role','status');container.append(loading);let alive=true;const details=[];const pick=[];const doors=[];const labels=[];const plastronObjects=[];
  if(mode==='closed'||mode==='cutaway'){for(const range of opposed?opposed.groups:[{min:0,max:g.width,section:1}])for(const x of [range.min,range.max]){const panel=new THREE.Mesh(new THREE.BoxGeometry(3,2200,g.depth),materials.door);panel.position.set(x,1200,-g.depth/2);panel.castShadow=true;panel.receiveShadow=true;(opposed?(range.section===1?group1:group2):rootModel).add(panel)}}
 
  if(mode!=='bus')for(const b of plastrons(g)){
@@ -145,10 +169,41 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
   for(const [i,col]of [0x159861,0xc33d36].entries()){const btn=new THREE.Mesh(new THREE.CylinderGeometry(Math.max(5,b.w*.029),Math.max(5,b.w*.029),6,18),new THREE.MeshStandardMaterial({color:col}));btn.rotation.x=Math.PI/2;btn.position.set(-b.w*.14+i*b.w*.14,-b.h*.16,b.dep/2+22);holder.add(btn)}
   const family=FAMILIES[d.frame],eligible=['ACB','CCB'].includes(family?.family)||Boolean(family?.model&&d.poles===3);
   const styledCCB=family?.family==='CCB';
-  if(eligible){pending++;cad(family.family==='ACB'?'ACB1':styledCCB?'CCB250':family.model).then(source=>{if(!alive)return;const detailed=source.clone(true);detailed.position.copy(mesh.position);if(family.family==='ACB'&&(d.frame!=='ACB1'||d.poles!==3))detailed.scale.set(b.w/288,b.h/322,b.dep/334.6878425990718);if(styledCCB&&!(d.frame==='CCB250'&&d.poles===3)){const horizontal=d.orientation==='horizontal';detailed.scale.set((horizontal?b.h:b.w)/105,(horizontal?b.w:b.h)/161,b.dep/124.85);}if(d.orientation==='horizontal'&&family.family!=='ACB')detailed.rotation.z=(d.role==='incoming'?-1:1)*Math.PI/2;detailed.traverse(o=>{if(o.isMesh){o.userData.id=d.id;o.userData.shared=true;pick.push(o)}});model.add(detailed);mesh.visible=false;edge.visible=false;holder.visible=false;loaded++;loading.textContent=`Детальные модели: ${loaded} из ${pending} · остальные аппараты габаритно`}).catch(()=>{if(alive)loading.textContent=`Детальные модели: ${loaded} из ${pending} · часть аппаратов габаритно`})}
+  if(eligible)details.push(async()=>{const source=await cad(family.family==='ACB'?'ACB1':styledCCB?'CCB250':family.model);if(!alive)return;const detailed=source.clone(true);detailed.position.copy(mesh.position);if(family.family==='ACB'&&(d.frame!=='ACB1'||d.poles!==3))detailed.scale.set(b.w/288,b.h/322,b.dep/334.6878425990718);if(styledCCB&&!(d.frame==='CCB250'&&d.poles===3)){const horizontal=d.orientation==='horizontal';detailed.scale.set((horizontal?b.h:b.w)/105,(horizontal?b.w:b.h)/161,b.dep/124.85);}if(d.orientation==='horizontal'&&family.family!=='ACB')detailed.rotation.z=(d.role==='incoming'?-1:1)*Math.PI/2;detailed.traverse(o=>{if(o.isMesh){o.userData.id=d.id;o.userData.shared=true;pick.push(o)}});model.add(detailed);mesh.visible=false;edge.visible=false;holder.visible=false;requestPaint();});
  }
  
- }for(const model of [rootModel,group1,group2])for(const obj of [...model.children]){const record=g.solids.find(b=>b.doorMounted&&b.id===obj.userData.id&&b.x===obj.position.x&&b.y===obj.position.y);if(record){const hinge=doors.find(h=>h.userData.columnId===record.id&&h.userData.main&&(record.doorY==null||record.doorY===h.userData.meterDoorY));if(hinge){model.updateMatrixWorld(true);hinge.attach(obj);obj.userData.hinge=hinge;}}}if(!pending)loading.textContent='Аппараты без доступной детальной модели показаны габаритно';
+ }for(const model of [rootModel,group1,group2])for(const obj of [...model.children]){const record=g.solids.find(b=>b.doorMounted&&b.id===obj.userData.id&&b.x===obj.position.x&&b.y===obj.position.y);if(record){const hinge=doors.find(h=>h.userData.columnId===record.id&&h.userData.main&&(record.doorY==null||record.doorY===h.userData.meterDoorY));if(hinge){model.updateMatrixWorld(true);hinge.attach(obj);obj.userData.hinge=hinge;}}}
+ // Keep the overview interactive even on a slow network. Retry only failed devices.
+ const total=details.length;
+ let running=false,loaded=0;
+ function offerDetails(text,caption){
+  if(!alive)return;
+  loading.textContent=text+' ';
+  const button=document.createElement('button');
+  button.type='button';button.textContent=caption;button.className='scene-load-details';
+  button.style.cssText='pointer-events:auto;font:inherit;font-weight:600;padding:5px 9px;margin-left:4px';
+  button.onclick=loadDetails;loading.append(button);
+ }
+ async function loadDetails(){
+  if(!alive||running||!details.length)return;
+  running=true;
+  const batch=details.splice(0);
+  loading.textContent='Габаритный вид · загрузка деталей…';
+  let done=0;
+  await Promise.all(batch.map(async task=>{
+   try{await task();loaded++;}catch{details.push(task);}
+   done++;
+   if(alive&&done<batch.length)loading.textContent='Загрузка деталей · '+done+' из '+batch.length;
+  }));
+  running=false;
+  if(!alive)return;
+  if(details.length)offerDetails('Габаритно показано: '+details.length+' из '+total+'.','Повторить загрузку');
+  else loading.textContent='Детальные модели: '+loaded+' из '+total;
+ }
+ if(!total)loading.remove();
+ else if(g.width>=10000||p.devices.length>=24)offerDetails('Габаритный вид','Загрузить детали');
+ else loadDetails();
+
 
  if(opposed){
   const drawPath=(points,size,material)=>{for(let i=1;i<points.length;i++){const a=new THREE.Vector3(...points[i-1]),b=new THREE.Vector3(...points[i]),delta=b.clone().sub(a),length=delta.length();if(length<.01)continue;const mesh=new THREE.Mesh(new THREE.BoxGeometry(size,size,length),material);mesh.position.copy(a).add(b).multiplyScalar(.5);mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),delta.normalize());mesh.castShadow=true;rootModel.add(mesh);}};
@@ -205,7 +260,11 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
   if(e.button===1)e.preventDefault();
   down=e.button===0?[e.clientX,e.clientY]:null;
  });
- renderer.domElement.addEventListener('pointerup',e=>{if(e.button!==0||!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pt.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);ray.setFromCamera(pt,camera);const hits=ray.intersectObjects(pick,false).filter(h=>h.object.visible);if(hits.length){const h=hits[0].object.userData.hinge;if(h){h.userData.open=!h.userData.open;h.rotation.y=h.userData.open?-Math.PI*.62:0;}else onSelect(hits[0].object.userData.id)}});
- const resize=()=>{const w=container.clientWidth,h=container.clientHeight||600;if(w<1||h<1)return;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();if(fitOnFirstFrame){fitOnFirstFrame=false;fitProject();}};const observer=new ResizeObserver(resize);observer.observe(container);resize();let frame;function animate(){if(!alive)return;frame=requestAnimationFrame(animate);controls.update();renderer.render(scene,camera)}animate();
- return {setPlastrons(visible){plastronObjects.forEach(o=>o.visible=visible)},setLabels(visible){labels.forEach(label=>label.visible=visible)},toggleDoors(){const open=doors.some(h=>!h.userData.open);doors.forEach(h=>{h.userData.open=open;h.rotation.y=open?-Math.PI*.62:0})},view:setView,png(){return renderer.domElement.toDataURL('image/png')},dispose(){alive=false;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();scene.traverse(o=>{if(o.isMesh&&!o.userData.shared){o.geometry?.dispose();const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>{m.map?.dispose();m.dispose()})}});env.dispose();renderer.dispose();container.replaceChildren()}};
+ renderer.domElement.addEventListener('pointerup',e=>{if(e.button!==0||!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pt.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);ray.setFromCamera(pt,camera);const hits=ray.intersectObjects(pick,false).filter(h=>h.object.visible);if(hits.length){const h=hits[0].object.userData.hinge;if(h){h.userData.open=!h.userData.open;h.rotation.y=h.userData.open?-Math.PI*.62:0;requestPaint();}else onSelect(hits[0].object.userData.id)}});
+ let frame=null;
+ function requestPaint(){if(alive&&frame===null)frame=requestAnimationFrame(paint);}
+ function paint(){frame=null;if(!alive)return;controls.update();renderer.render(scene,camera);}
+ controls.addEventListener('change',requestPaint);
+ const resize=()=>{const w=container.clientWidth,h=container.clientHeight||600;if(w<1||h<1)return;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();if(fitOnFirstFrame){fitOnFirstFrame=false;fitProject();}requestPaint();};const observer=new ResizeObserver(resize);observer.observe(container);resize();
+ return {setPlastrons(visible){plastronObjects.forEach(o=>o.visible=visible);requestPaint()},setLabels(visible){labels.forEach(label=>label.visible=visible);requestPaint()},toggleDoors(){const open=doors.some(h=>!h.userData.open);doors.forEach(h=>{h.userData.open=open;h.rotation.y=open?-Math.PI*.62:0});requestPaint()},view(type){setView(type);requestPaint()},png(){if(frame!==null){cancelAnimationFrame(frame);paint();}return renderer.domElement.toDataURL('image/png')},dispose(){alive=false;if(frame!==null)cancelAnimationFrame(frame);controls.removeEventListener('change',requestPaint);observer.disconnect();controls.dispose();scene.traverse(o=>{if(o.isMesh&&!o.userData.shared){o.geometry?.dispose();const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>{m.map?.dispose();m.dispose()})}});env.dispose();renderer.dispose();container.replaceChildren()}};
 }

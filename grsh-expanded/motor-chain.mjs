@@ -1,3 +1,4 @@
+import {retainMotorCopies} from './motor-copies.mjs';
 // Power branch QF → line KM → optional soft starter; unrelated to a QF motor operator.
 // Dimensions (W,H,D mm): SystemePact M 988325.pdf pp.64,77; SystemeStart 22/22X
 // 989661.pdf pp. 9,12,17,49. 22X has integral bypass; line KM is NOT a bypass.
@@ -30,6 +31,73 @@ const motorPad=m=>m?.directFeed===true?100:0;
 export const isDirectMotorFeed=(p,d,c)=>Boolean(d&&c&&d.motorChain?.directFeed===true&&d.motorChain.integrated===true&&
  d.motorChain.columnId===c.id&&d.columnId===c.id&&d.role==='feeder'&&canCombine(d)&&!d.upstream&&
  c.role==='feeder'&&c.section===d.section&&!c.integratedIncomer&&!c.sharedIncomers&&c.devices.length===1&&c.devices[0]===d.id);
+// Separate mounting boards share a 50 mm rail grid, not a common opaque
+// background. Positions are counted from the bus end, after its reservation.
+const sideOf=(p,d)=>d.motorChain?.integrated?p.settings.mainPosition==='bottom':false;
+const busReserve=(p,d)=>d.motorChain?.directFeed===true&&selectBus(p.settings.mainCurrent,p.settings,'main',p.settings.mainPackage)?.rows===2?2:0;
+const rowFacing=d=>d.motorChain?.directFeed||d.orientationManual?(d.orientation==='horizontal'?'horizontal':'vertical'):'horizontal';
+const bareQf=(p,d)=>{
+ const q={...d,orientation:rowFacing(d),motorChain:null};
+ const fixed100=q.frame==='CCB100'&&q.poles===3&&q.mount==='fixed'&&q.orientation==='vertical'&&!q.customSize;
+ return fixed100?5:moduleRule(q,p.settings.form).m;
+};
+const simple45=d=>d.frame==='CCB100'&&d.mount==='fixed'&&d.orientation==='vertical'&&d.poles===3&&!d.customSize&&
+ d.motorChain?.starter&&d.motorChain?.softStarter?.h===265&&d.motorChain?.contactor?.h<=180;
+export function suggestMotorPlates(p,d,{tight=false}={}){
+ const m=d.motorChain,rows={};if(!m)return rows;
+ const q=canCombine(d)?bareQf(p,d):0;
+ if(m.integrated)rows.qf={s:0,m:q};
+ const kh=Math.max(4,Math.ceil((m.contactor.h+20)/pitch));
+ const km=tight?kh:Math.max(kh,m.contactor.h>180?6:4);
+ const uz=m.starter?Math.ceil((m.softStarter.h+180)/pitch):0;
+ // An old separate plate leaves space for its own QF when it fits. The
+ // QF stays in its original panel until the user actually drops/attaches it.
+ const start=(m.integrated||q+km+uz<=mountingModules)?q:0;
+ rows.km={s:start,m:km};
+ if(m.starter){
+  rows.uz={s:start+km,m:uz};
+  // Respect the actual edge-to-edge clearance, not the metal plate seam.
+  if((km*pitch-m.contactor.h+uz*pitch-m.softStarter.h)/2<=100)rows.uz.m++;
+ }
+ return rows;
+}
+function plateErrors(p,d,rows){
+ const m=d.motorChain;
+ if(!rows||typeof rows!=='object'||Array.isArray(rows))return ['Укажите высоту и положение монтажных плат.'];
+ const list=[...(m.integrated?[['qf','QF',bareQf(p,d)]]:[]),['km','КМ',Math.max(3,Math.ceil((m.contactor.h+20)/pitch))],
+  ...(m.starter?[['uz','УПП',Math.ceil((m.softStarter.h+20)/pitch)]]:[])];
+ let end=0;
+ for(const [key,name,min] of list){
+  const row=rows[key];
+  if(!Number.isInteger(row?.m)||!Number.isInteger(row?.s)||row.m<min||row.s<0)
+   return ['Плата '+name+': минимум '+min+'М. Укажите целые модули.'];
+  if(row.s<end)return ['Платы пересекаются. Сдвиньте '+name+' не ближе позиции '+end+'М.'];
+  end=row.s+row.m;
+  if(end>mountingModules)return ['Плата '+name+' выходит за границу рамы на '+(end-mountingModules)+'М.'];
+ }
+ if(m.starter){
+  const k=rows.km,u=rows.uz,gap=((u.s+u.m/2)-(k.s+k.m/2))*pitch-(m.contactor.h+m.softStarter.h)/2;
+  if(gap<=100)return ['Между корпусами КМ и УПП '+gap+' мм. Увеличьте зазор до значения более 100 мм.'];
+  // Check real frame obstructions as well as the 32M usable span. The
+  // two-row HBB shifts that span 100 mm inward, not through the vent.
+  // Distances measured in top-down frame coordinates (2200 + plinth).
+  const center=(busReserve(p,d)+u.s+u.m/2)*pitch,bottom=sideOf(p,d);
+  const tail=(bottom?1900-102.5:2075-areaTop)-center-m.softStarter.h/2;
+  if(tail<=100)return ['За корпусом УПП должно оставаться более 100 мм до препятствия.'];
+ }
+ return [];
+}
+export function setMotorPlates(p,id,rows){
+ const d=p.devices.find(q=>q.id===id);
+ if(!d?.motorChain)throw Error('Пусковая линия не найдена.');
+ const c=p.columns.find(x=>x.id===d.motorChain.columnId);
+ const next={...d.motorChain,plateLayout:structuredClone(rows)};delete next.plateOffsetMm;
+ const q={...d,motorChain:next},issue=errors(p,q,c)[0];
+ if(issue)throw Error(issue);
+ d.motorChain=next;
+ if(next.integrated){const {orientation,slot}=qfRow(p,d);Object.assign(d,{orientation,slot,lane:0});}
+ return p;
+}
 function qfRow(p,d){
  if(!d.motorChain?.integrated||!canCombine(d))return {reserved:0};
  // A horizontal carrier is the default in all forms. Leave an explicit
@@ -41,14 +109,23 @@ function qfRow(p,d){
  const bottom=p.settings.mainPosition==='bottom';
  const bus=direct?selectBus(p.settings.mainCurrent,p.settings,'main',p.settings.mainPackage):null;
  const offsetModules=bus?.rows===2?2:0;
- const slot=bottom?mountingModules-depth+guard-offsetModules:guard+offsetModules;
+ const gap=Number.isInteger(d.motorChain.plateLayout?.qf?.s)?d.motorChain.plateLayout.qf.s:0;
+ const slot=bottom?mountingModules-depth+guard-offsetModules-gap:guard+offsetModules+gap;
  return {orientation,slot,bottom,reserved:depth*pitch,offset:offsetModules*pitch,center:areaTop+(slot+rule.m/2)*pitch,size:deviceSize(q)};
 }
 export const motorQfRow=qfRow;
 export function syncMotorColumns(p){
  if(!p.columns.length)return;
  for(const d of p.devices){
-  const m=d.motorChain;if(!m?.integrated||!canCombine(d))continue;
+  const m=d.motorChain;
+  // A legacy drawing may keep the launch plate detached from its own QF.
+  // Reserve the QF's future seat; never reassign or add it on file open.
+  if(m&&!m.integrated&&canCombine(d)&&!m.plateLayout&&!Number.isFinite(m.plateOffsetMm)&&m.starter&&
+    (m.contactor?.h===210&&m.softStarter?.h===684||m.contactor?.h===121&&m.softStarter?.h===265)){
+   const pending=suggestMotorPlates(p,{...d,motorChain:{...m,directFeed:true}});
+   if(!plateErrors(p,d,pending).length)m.plateLayout=pending;
+  }
+  if(!m?.integrated||!canCombine(d))continue;
   const c=p.columns.find(x=>x.id===m.columnId);if(!c)continue;
   if(!freeFor(p,c,d,true))throw Error('Для '+d.name+' нужна отдельная рама с монтажной платой.');
   if(m.pairWith){
@@ -62,6 +139,8 @@ export function syncMotorColumns(p){
   const old=p.columns.find(x=>x.id===d.columnId);
   if(old&&old!==c)old.devices=old.devices.filter(id=>id!==d.id);
   if(!c.devices.includes(d.id))c.devices.push(d.id);
+  if(!m.plateLayout&&m.directFeed===true&&!Number.isFinite(m.plateOffsetMm)&&simple45(d))
+   m.plateLayout=suggestMotorPlates(p,d);
   const {orientation,slot}=qfRow(p,d);
   Object.assign(d,{columnId:c.id,orientation,slot,lane:0});
  }
@@ -102,6 +181,7 @@ function errors(p,d,c,preview=false){
   if(v.d>450)return ['Глубина '+name+' превышает 450 мм зоны компоновки.'];
   if(v.w>c.width-100||k==='Uz'&&(v.w+200>c.width||m.directFeed===true&&v.w+200===c.width))return ['Для '+name+' выберите более широкую колонну или уменьшите ширину контура.'];
  }
+ if(m.plateLayout!=null)return plateErrors(p,d,m.plateLayout);
  const available=mountingModules*pitch-row.reserved;
  const required=motorPad(m)+m.contactor.h+(m.starter?m.softStarter.h+2*motorGap(m):0);
  if(required>available)return ['С учётом зазоров нужно '+required+' мм по высоте. Для пусковой платы доступно '+available+' мм.'+
@@ -110,17 +190,47 @@ function errors(p,d,c,preview=false){
 }
 // An existing detached plate accepts its own QF without rewiring any other
 // feeder. Preview is pure; only commitMountingPosition confirms this move.
-export function motorDropPlan(p,d,c){
- const q={...d,motorChain:{...d.motorChain,integrated:true}};
- const problem=errors(p,q,c,true)[0];if(problem)throw Error(problem);
- return qfRow(p,q);
+export function motorDropPlan(p,d,c,slot){
+ const prev=d.motorChain,inside=prev.integrated&&prev.columnId===c.id;
+ if(inside&&(!Number.isInteger(slot)||slot<0||slot>=mountingModules))throw Error('Для QF укажите позицию внутри своей рамы.');
+ const legacy={...d,motorChain:{...prev,integrated:true}};
+ const prior=errors(p,legacy,c,true)[0];
+ // Preserve non-direct legacy horizontal/paired carriers when already
+ // compatible. Only an explicit drop of their own QF can change that path.
+ const adapt=prev.plateLayout||inside||prior||simple45(d)||prev.contactor?.h===210&&prev.softStarter?.h===684;
+ if(!adapt){
+  const row=qfRow(p,legacy);return {...row,motorChain:legacy.motorChain};
+ }
+ const m={...prev,integrated:true,...(!inside?{directFeed:true}:{})};
+ const probe={...d,columnId:c.id,motorChain:m};
+ const frame={...c,devices:[d.id]};
+ const layout=structuredClone(prev.plateLayout??suggestMotorPlates(p,probe));
+ if(!layout.qf){
+  const q=bareQf(p,probe);
+  const delta=Math.max(0,q-layout.km.s);
+  layout.qf={s:0,m:q};
+  layout.km.s+=delta;if(layout.uz)layout.uz.s+=delta;
+ }
+ if(inside){
+  const pos=(sideOf(p,probe)?mountingModules-slot-layout.qf.m:slot)-busReserve(p,probe);
+  layout.qf.s=pos;
+  if(pos<0)throw Error('В начале рамы оставлено место под главные шины.');
+ }else if(!prev.plateLayout&&d.orientation==='horizontal'&&!d.orientationManual&&simple45({...d,orientation:'vertical'})){
+  probe.orientation='vertical';Object.assign(layout,suggestMotorPlates(p,probe));
+ }
+ m.plateLayout=layout;delete m.plateOffsetMm;
+ const problem=errors(p,probe,frame,true)[0];
+ if(problem)throw Error(problem);
+ return {...qfRow(p,probe),motorChain:m};
 }
+import {withMotorCopies,motorCopyIssues} from './motor-copies.mjs';
 export function motorIssues(p){
  const out=[];
  for(const d of p.devices)if(d.motorChain){
   const c=p.columns.find(x=>x.id===d.motorChain.columnId);
   out.push(...errors(p,d,c).map(t=>d.name+': '+t));
  }
+ if(!out.length)out.push(...motorCopyIssues(p));
  return out;
 }
 export function assertMotorChains(p){
@@ -137,20 +247,37 @@ function platePlan(p,d){
  const shift=Number.isFinite(raw)?Math.max(0,Math.min(max,Math.round(raw))):defaultOffset;
  return {row,available,h,max,base,shift,compact,direction:row.bottom?-1:1};
 }
-export function motorPlateTravel(p,d){
+export function motorPlateTravel(p,d,kind){
  const c=p.columns.find(x=>x.id===d?.motorChain?.columnId);
  if(!d?.motorChain||!c||errors(p,d,c).length)return null;
+ const rows=d.motorChain.plateLayout;
+ if(rows){
+  const part=kind==='uz'&&rows.uz?'uz':'km';
+  const keys=kind?[part]:['km',...(rows.uz?['uz']:[])],steps=[];
+  for(let i=0;i<mountingModules;i++){
+   const trial={...rows},delta=i-rows[part].s;
+   for(const k of keys)trial[k]={...rows[k],s:rows[k].s+delta};
+   if(!plateErrors(p,d,trial).length)steps.push(i*pitch);
+  }
+  return {min:steps[0],max:steps.at(-1),offset:rows[part].s*pitch,direction:sideOf(p,d)?-1:1,steps,keys,part};
+ }
  const r=platePlan(p,d);
  return {min:0,max:r.max,offset:r.shift,direction:r.direction};
 }
-export function moveMotorPlate(p,id,offsetMm){
- const d=p.devices.find(x=>x.id===id),range=motorPlateTravel(p,d);
+export function moveMotorPlate(p,id,offsetMm,kind){
+ const d=p.devices.find(x=>x.id===id),range=motorPlateTravel(p,d,kind);
  if(!range)throw Error('Монтажная плата пуска не размещена.');
  if(!Number.isFinite(offsetMm)||offsetMm<range.min||offsetMm>range.max)
-  throw Error('Свободный ход платы: '+range.max+' мм. Сохраняются зазоры между аппаратами.');
+  throw Error('Положение платы: '+range.min+'–'+range.max+' мм. Сохраняются зазоры между аппаратами.');
+ if(range.steps){
+  if(!range.steps.includes(offsetMm))throw Error('Позиция платы задаётся по шагу 50 мм.');
+  const rows=structuredClone(d.motorChain.plateLayout);
+  for(const key of range.keys)rows[key].s+=(offsetMm-range.offset)/pitch;
+  return setMotorPlates(p,id,rows);
+ }
  d.motorChain.plateOffsetMm=Math.round(offsetMm);return p;
 }
-export function motorPlate(p,c){
+export function rawMotorPlate(p,c){
  const d=motorOwner(p,c);
  if(!d||errors(p,d,c).length)return [];
  const m=d.motorChain,plan=platePlan(p,d),{row}=plan;
@@ -162,18 +289,28 @@ export function motorPlate(p,c){
  if(row.size){
   const [w,h,depth]=row.size;
   breaker={deviceId:d.id,label:d.name,ref:article(d)?.code||'',rating:d.tripRating||d.rating,poles:d.poles,orientation:row.orientation,w,h,d:depth,x:(c.width-w)/2,y:row.center-h/2};
+  if(m.plateLayout?.qf){
+   const modules=m.plateLayout.qf.m,height=modules*pitch-(row.orientation==='horizontal'?0:8);
+   breaker.plate={kind:'qf',x:35,y:row.center-height/2,w:c.width-70,h:height,modules};
+  }
  }
  let y=plan.compact?motorPad(m):extra/2;
  function item(kind,v){
   const {w,h,d:depth,ref}=v,starter=kind==='starter';
   const part=resolve(starter?'Uz':'Km',v);
+  const key=starter?'uz':'km',r=m.plateLayout?.[key],origin=busReserve(p,d);
+  const face=r?{kind:key,x:50,y:areaTop+(sideOf(p,d)?mountingModules-origin-r.s-r.m:origin+r.s)*pitch,w:c.width-100,h:r.m*pitch}:plate;
   return {id:d.id+(starter?':UZ':':KM'),deviceId:d.id,kind,ref,label:motorLabel(d,kind),...(part?{a:part.a,kw:part.kw,block:part.block}:{}),
    title:(starter?'УПП':'Контактор')+(ref?' · '+ref:''),x:(c.width-w)/2,
-   y:plate.y+(row.bottom?plate.h-y-h:y),w,h,d:depth,plate,...(breaker?{breaker}:{}),lane:0};
+   y:r?face.y+(face.h-h)/2:plate.y+(row.bottom?plate.h-y-h:y),w,h,d:depth,plate:face,...(breaker?{breaker}:{}),lane:0};
  }
  const result=[item('contactor',m.contactor)];
  if(m.starter){y+=m.contactor.h+gap;result.push(item('starter',m.softStarter));}
  return result;
+}
+export function motorPlate(p,c){
+ const items=rawMotorPlate(p,c);
+ return items.length?withMotorCopies(p,c,motorOwner(p,c),items):[];
 }
 export function motorProducts(d){
  const m=d.motorChain;
@@ -233,6 +370,12 @@ export function bindMotorFields(p,d,body){
  const pane=body.querySelector('[data-pane="motorChain"]');if(!pane)return;
  const get=k=>pane.querySelector('[name="mc'+k+'"]');
  const mode=get('Mode');
+ if(d.motorChain?.softStarterCopies?.length){
+  for(const option of mode.options)option.disabled=option.value!=='kmUz';
+  const note=document.createElement('small');
+  note.textContent='Чтобы убрать основной УПП, сначала удалите резервные аппараты на этой плате.';
+  mode.parentElement.append(note);
+ }
  function refresh(){
   const active=!!mode.value;
   for(const k of ['Km','Uz']){
@@ -250,7 +393,14 @@ export function bindMotorFields(p,d,body){
  for(const field of [mode,get('KmRef'),get('UzRef')])field.addEventListener('change',refresh);
  refresh();
 }
-export function readMotorFields(d,data,{apply=false}={}){
+export function readMotorFields(d,data,options){
+ const prev=d.motorChain;
+ try{
+  readMotorFieldsBase(d,data,options);
+  if(prev!==d.motorChain)retainMotorCopies(prev,d.motorChain);
+ }catch(e){if(prev)d.motorChain=prev;else delete d.motorChain;throw e;}
+}
+function readMotorFieldsBase(d,data,{apply=false}={}){
  if(!Object.hasOwn(data,'mcMode'))return;
  const read=k=>{const ref=data['mc'+k+'Ref'],a=resolve(k,{ref});
   return a?{ref,w:a.w,h:a.h,d:a.d}:{ref:'',w:Number(data['mc'+k+'W']),h:Number(data['mc'+k+'H']),d:Number(data['mc'+k+'D'])};

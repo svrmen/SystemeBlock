@@ -13,7 +13,7 @@ const frames=[
 export function motorCad(a){
  const starter=a?.kind==='starter';
  const item=(starter?motorStarters:motorContactors).find(t=>t.ref===a?.ref);
- if(!item||['w','h','d'].some(k=>a[k]!==item[k]))return null;
+ if(!item||item.drawEnvelope||['w','h','d'].some(k=>a[k]!==item[k]))return null;
  const index=starter?3:item.a<=225?0:item.a<=400?1:2;
  const [name,w,h,ox,oy]=frames[index];
  const attrs={DESIG:String(a.label||'').trim()};

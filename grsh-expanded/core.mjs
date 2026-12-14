@@ -1,3 +1,4 @@
+import {motorCopyProducts} from './motor-copies.mjs';
 import {buildSmartAvrProfile} from './smart-avr.mjs';
 import {withMotorSolids} from './motor-plate-view.mjs';
 import {isDirectMotorFeed,motorOwner,motorProducts,motorIssues,restoreMotorColumns,assertMotorChains,syncMotorColumns,motorPlate,motorDropPlan} from './motor-chain.mjs';
@@ -579,6 +580,8 @@ export function setInputSource(project,id,settings){
  return device;
 }
 export function removeDevice(p,id){
+ if(p.devices.find(d=>d.id===id)?.motorChain?.softStarterCopies?.length)
+  throw Error('На плате есть резервные УПП. Удалите их перед удалением линии.');
  const panel=p.devices.find(d=>d.id===id)?.motorChain?.columnId;
  p.devices=p.devices.filter(d=>d.id!==id);
  p.columns.forEach(c=>c.devices=c.devices.filter(x=>x!==id));
@@ -633,13 +636,13 @@ export function deviceMovePlan(p,id,columnId,slot){
 }
 function checkMountingPosition(p,d,c,slot,members,plate=false){
  const owner=motorOwner(p,c);
- if(members.some(x=>x.motorChain?.integrated))
+ if(members.some(x=>x.motorChain?.integrated)&&owner?.id!==d.id)
   throw Error('Выключатель установлен со стороны шин. Для переноса всей сборки потяните за верхнюю кромку рамы. Отдельно перенести выключатель можно после отключения «Пуск двигателя».');
  if(owner){
   if(owner.id!==d.id)throw Error('Плата подключена к '+owner.name+'. Перенесите '+owner.name+' или выберите свободную раму для '+d.name+'.');
   if(members.length!==1)throw Error('Перетащите отдельно '+d.name+', без общей монтажной платы.');
-  const motorRow=motorDropPlan(p,d,c);
-  return {d,c,s:motorRow.slot,lane:0,members,plate,motorRow};
+  const motorRow=motorDropPlan(p,d,c,slot);
+  return {d,c,s:motorRow.slot,lane:0,members,plate,motorRow,modules:motorRow.motorChain.plateLayout?.qf?.m};
  }
  const others=columnDevices(p,c).filter(x=>!members.includes(x));
  const all=[...others,...members],sameSection=c.role==='feeder'&&all.every(member=>member.section===c.section);
@@ -878,7 +881,7 @@ export function moveMountingPlate(p,id,columnId,slot){
 }
 function commitMountingPosition(p,{d,c,s,lane,members,integrated,plate,mixed,motorRow}){
  if(motorRow){
-  d.motorChain.integrated=true;
+  d.motorChain=motorRow.motorChain;d.orientation=motorRow.orientation;
   syncMotorColumns(p);planRisers(p);normalizeColumns(p);
   return;
  }
@@ -1629,6 +1632,7 @@ function equipmentRows(p) {
   for(const part of motorCatalogue.secondaryConnectionRows(d,control?.projectedOnly?{}:{wired:wantsWired,network:wantsNetwork,feedback}))
    addAccessory(part.ref,part.name,part.qty,part.unit,part.source,control?.unknownBody?provisional:{});
   for(const item of motorProducts(d))addAccessory(item.ref,item.name,1,'шт','Systeme Electric',{orderConfirmed:false});
+  rows.push(...motorCopyProducts(p,d));
   if (d.upstream) addAccessory('',`${d.upstreamFrame}, ${d.upstreamRating} А перед автоматом`,1,'шт',d.upstreamFrame==='KM'?'Контактор':'Отдельный выключатель-разъединитель');
   if (hasIfmSelection(d,p)) {
    addAccessory('SPC-CM-01-06','IFM, ULP → Modbus',1,'шт','CCB 2026, PDF 20–23');
@@ -1692,8 +1696,12 @@ export function bom(p,kind){
   }
   for(const [label,qty] of compartments)add('',c.id+' · '+label,qty,'шт','SystemeBlock, стр.19');
   if(p.settings.depth===1000)add('',c.id+' · заднее расширение 400 мм',1,'компл','SystemeBlock, стр.23');
-  const starterPlate=motorPlate(p,c)[0]?.plate;
-  if(starterPlate)add('',c.id+' · монтажная плата пуска двигателя '+starterPlate.w+' × '+starterPlate.h+' мм',1,'шт','Габаритная компоновка');
+  const starterPlates=new Map();
+  for(const {plate} of motorPlate(p,c))starterPlates.set([plate.x,plate.y,plate.w,plate.h].join(':'),plate);
+  for(const board of starterPlates.values()){
+   const who=board.kind==='km'?' КМ':board.kind==='uz'?' УПП':'';
+   add('',c.id+' · монтажная плата пуска двигателя'+who+' '+board.w+' × '+board.h+' мм',1,'шт','Габаритная компоновка');
+  }
   const seen=new Set();
   for(const d of columnDevices(p,c)){
    if(seen.has(d.slot))continue;

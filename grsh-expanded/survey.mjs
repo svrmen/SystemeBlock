@@ -285,6 +285,9 @@ function deviceRows(p) {
    ['Номинальный ток УПП, А',d=>motorCurrent(d,'starter')],
    ['Габариты УПП Ш × В × Г, мм',d=>motorSize(d,'starter')],
    ['Номер панели пусковой цепи',d=>d.role==='feeder'&&d.motorChain?panels.get(d.motorChain.columnId):''],
+   ...(p.devices.some(d=>d.motorChain?.softStarterCopies?.length)?[
+    ['Резервные УПП на плате, без подключения',d=>d.motorChain?.softStarterCopies?.map(a=>a.label+' · '+(a.ref||'контур')).join('; ')||''],
+   ]:[]),
   ]:[]),
   ['Маркировка кабеля',placeholder],
   ['Марка и сечение кабеля',placeholder],

@@ -8,13 +8,16 @@ const kmFrames=[
 ];
 const ratings=[[120,55,200,0],[160,75,200,0],[185,90,275,0],[225,110,275,0],[265,132,315,1],
  [330,160,380,1],[400,220,450,1],[500,250,630,2],[630,355,700,2]];
-export const motorContactors=Object.freeze(Object.entries(coils).flatMap(([suffix,coil])=>
+const smallContactor=product('MC1D95M7',95,45,[70,121,137.5],
+ 'Контактор SystemePact MC1D, 3P, AC-3 95 А, 45 кВт при 400 В, катушка 220 В AC, 1НО+1НЗ',
+ {kind:'contactor',block:null,coil:'220 В AC',suffix:'M7',drawEnvelope:true});
+export const motorContactors=Object.freeze([smallContactor,...Object.entries(coils).flatMap(([suffix,coil])=>
  ratings.filter(r=>r[0]<=225||suffix.endsWith('E')).map(([a,kw,ac1,i])=>{
   const [block,dims]=kmFrames[i];
   return product('MC1G'+a+suffix,a,kw,dims,
    'Контактор SystemePact MC1G, 3P, AC-3 '+a+' А, '+kw+' кВт при 400 В, катушка '+coil+', 2НО+2НЗ',
    {kind:'contactor',block,coil,suffix,ac1});
- })));
+ }))]);
 // SystemeStart 22/22X, 989661.pdf, pp.10–12, 49, 52–53. Use D90 = 90 kW
 // per appendices 2 and 4. For D11–D45 N4X product sheets give H265 vs H264
 // on the outline drawing. W × H × D is the envelope, not a drilling template.

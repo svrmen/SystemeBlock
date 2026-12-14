@@ -129,7 +129,8 @@ function avrBadge(g,p,x,inputs,drive=null){
 export function drawMotorPowerBranch(g,d,x,from,to){
  const chain=d?.role==='feeder'&&d.motorChain;
  if(!chain){g.line(x,from,x,to,'WIRE',d?.id);return;}
- const gap=(to-from)/(chain.starter?3:2),km=from+gap,head=8,id='motor:'+d.id;
+ const gap=(to-from)/(chain.starter?3:2),km=from+gap,head=8;
+ let id='motor:'+d.id+':km';
  g.line(x,from,x,km-head,'WIRE',id);
  g.circle(x,km-head,1.3,'UGO',id);g.circle(x,km+head,1.3,'UGO',id);
  g.line(x,km+head,x-9,km-head,'UGO',id);
@@ -137,6 +138,7 @@ export function drawMotorPowerBranch(g,d,x,from,to){
  g.rect(x-14,km-12,105,24,'HIT',id);
  if(!chain.starter){g.line(x,km+head,x,to,'WIRE',id);return;}
  const uz=km+gap;
+ id='motor:'+d.id+':uz';
  g.line(x,km+head,x,uz-11,'WIRE',id);g.rect(x-12,uz-11,24,22,'UGO',id);
  g.line(x-7,uz+6,x+7,uz-6,'UGO',id);
  g.text(x+17,uz,motorLabel(d,'starter')+' · УПП',9,'NAME',id);

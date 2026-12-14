@@ -87,6 +87,12 @@ export function moduleRule(d,form){
  if(isModular(d))return {m:DIN_ROW_HEIGHT,capacity:1,verified:true,source:'Плата 150 мм · по 100 мм свободно сверху и снизу'};
  const f=FAMILIES[d.frame];if(f.family==='ACB')return {m:Math.ceil((deviceSize(d)[1]+200)/50),capacity:1,verified:false,source:'Отдельная колонна по ТЗ; монтажный запас требует проверки'};
  if(d.frame==='SD'||d.kind==='switch')return {m:Math.ceil((deviceSize(d)[1]+100)/50),capacity:1,verified:false,source:'Монтажная плата по заданным габаритам; разделение требует проверки'};
+ const board=d.motorChain?.integrated&&d.motorChain.plateLayout?.qf;
+ if(board&&Number.isInteger(board.m)&&board.m>0&&board.m<=32){
+  const base=moduleRule({...d,motorChain:null},form);
+  if(board.m===base.m)return {...base,capacity:1};
+  return {m:board.m,capacity:1,verified:false,source:'Индивидуальная монтажная плата пусковой линии'};
+ }
  const small=['CCB100','CCB160','CCB250'].includes(d.frame),horizontal=d.orientation==='horizontal';
  if(horizontal)return {m:small?(d.poles===3?3:4):(d.poles===3?4:6),capacity:1,verified:d.mount==='fixed',source:small?'SystemeBlock, стр.149–150':'SystemeBlock, стр.160–161',plate:small?(d.poles===3?'ES07100':'ES07101'):(d.poles===3?'ES07107':'ES07108')};
  if(small&&form==='2b')return {m:6,capacity:d.poles===3?4:3,verified:['fixed','plug'].includes(d.mount),source:'SystemeBlock 700-60 / SB250, стр.147'};
