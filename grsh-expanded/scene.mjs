@@ -200,9 +200,11 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
   if(details.length)offerDetails('Габаритно показано: '+details.length+' из '+total+'.','Повторить загрузку');
   else loading.textContent='Детальные модели: '+loaded+' из '+total;
  }
+ // Start exactly once, on the frame after the first actual overview paint.
+ // Even a wide assembly or cached CAD must not block that initial preview.
+ let startDetails=total>0,detailFrame=null;
  if(!total)loading.remove();
- else if(g.width>=10000||p.devices.length>=24)offerDetails('Габаритный вид','Загрузить детали');
- else loadDetails();
+ else loading.textContent='Габаритный вид · подготовка деталей…';
 
 
  if(opposed){
@@ -263,8 +265,15 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
  renderer.domElement.addEventListener('pointerup',e=>{if(e.button!==0||!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pt.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);ray.setFromCamera(pt,camera);const hits=ray.intersectObjects(pick,false).filter(h=>h.object.visible);if(hits.length){const h=hits[0].object.userData.hinge;if(h){h.userData.open=!h.userData.open;h.rotation.y=h.userData.open?-Math.PI*.62:0;requestPaint();}else onSelect(hits[0].object.userData.id)}});
  let frame=null;
  function requestPaint(){if(alive&&frame===null)frame=requestAnimationFrame(paint);}
- function paint(){frame=null;if(!alive)return;controls.update();renderer.render(scene,camera);}
+ function paint(){
+  frame=null;if(!alive)return;
+  controls.update();renderer.render(scene,camera);
+  if(startDetails){
+   startDetails=false;
+   detailFrame=requestAnimationFrame(()=>{detailFrame=null;if(alive)void loadDetails();});
+  }
+ }
  controls.addEventListener('change',requestPaint);
  const resize=()=>{const w=container.clientWidth,h=container.clientHeight||600;if(w<1||h<1)return;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();if(fitOnFirstFrame){fitOnFirstFrame=false;fitProject();}requestPaint();};const observer=new ResizeObserver(resize);observer.observe(container);resize();
- return {setPlastrons(visible){plastronObjects.forEach(o=>o.visible=visible);requestPaint()},setLabels(visible){labels.forEach(label=>label.visible=visible);requestPaint()},toggleDoors(){const open=doors.some(h=>!h.userData.open);doors.forEach(h=>{h.userData.open=open;h.rotation.y=open?-Math.PI*.62:0});requestPaint()},view(type){setView(type);requestPaint()},png(){if(frame!==null){cancelAnimationFrame(frame);paint();}return renderer.domElement.toDataURL('image/png')},dispose(){alive=false;if(frame!==null)cancelAnimationFrame(frame);controls.removeEventListener('change',requestPaint);observer.disconnect();controls.dispose();scene.traverse(o=>{if(o.isMesh&&!o.userData.shared){o.geometry?.dispose();const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>{m.map?.dispose();m.dispose()})}});env.dispose();renderer.dispose();container.replaceChildren()}};
+ return {setPlastrons(visible){plastronObjects.forEach(o=>o.visible=visible);requestPaint()},setLabels(visible){labels.forEach(label=>label.visible=visible);requestPaint()},toggleDoors(){const open=doors.some(h=>!h.userData.open);doors.forEach(h=>{h.userData.open=open;h.rotation.y=open?-Math.PI*.62:0});requestPaint()},view(type){setView(type);requestPaint()},png(){if(frame!==null){cancelAnimationFrame(frame);paint();}return renderer.domElement.toDataURL('image/png')},dispose(){alive=false;if(detailFrame!==null)cancelAnimationFrame(detailFrame);if(frame!==null)cancelAnimationFrame(frame);controls.removeEventListener('change',requestPaint);observer.disconnect();controls.dispose();scene.traverse(o=>{if(o.isMesh&&!o.userData.shared){o.geometry?.dispose();const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>{m.map?.dispose();m.dispose()})}});env.dispose();renderer.dispose();container.replaceChildren()}};
 }

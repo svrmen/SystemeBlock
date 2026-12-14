@@ -73,14 +73,14 @@ function wireRow(r,t){
  <td>${lead?input('leadMm',v.leadMm,'Длина','Длина одного пути, мм',{id,area:'devices',min:.000001}):fmt(r.lengthMm)}</td>
  <td>${lead?input('leadMm2',v.leadMm2,'Сечение','Сечение пути, мм²',{id,area:'devices',min:.000001}):fmt(r.areaMm2)}<small>${E(r.layout)}</small></td>
  <td><span>${phaseText(r.amps)}</span></td><td>${fmt(r.rMicro,4)}</td><td class="th-w">${wat(r.w)}</td>
- <td>${flags(r)}</td>`;
+ <td>${flags(r)}${r.terminalReview?'<div class="th-flag" data-th-terminal-review>'+E(r.terminalReview)+'</div>':''}</td>`;
 }
 function jointRow(r,t){
  const id=r.id,v=readField(t.joints,id);
  return `<td><b>${E(r.name)}</b></td>
  <td>${input('count',v.count,r.count,'Число стыков на путь '+r.name,{id,area:'joints',step:1,max:1000})}</td>
  <td>${r.terminal?'<small>Вывод аппарата</small>':select('kind',v.kind??'','Тип соединения '+r.name,{'':'Как в проекте',...jointChoices},id)}
- ${input('rMicro',v.rMicro,fmt(r.rMicro,4),'Добавочное сопротивление стыка '+r.name,{id,area:'joints',min:r.kind==='welded'?0:.000001,max:1e6})}${flags(r)}</td>
+ ${input('rMicro',v.rMicro,fmt(r.rMicro,4),'Добавочное сопротивление стыка '+r.name,{id,area:'joints',min:r.kind==='welded'?0:.000001,max:1e6})}${r.estimated&&r.count?'<small>Проектное R, не измерено</small>':''}${flags(r)}</td>
  <td><span>${phaseText(r.amps)}</span></td><td class="th-w">${wat(r.w)}</td>`;
 }
 function panelRow(c,t){
@@ -111,6 +111,11 @@ function draw(m,state){
  const scenario=(w,complete)=>wat(w)+' Вт'+(complete?'':' · учтено');
  const max=Math.max(.001,...m.panels.map(c=>c.knownW??0));
  const picked=m.panels.find(c=>c.id===state.filter);
+ const overloaded=sections.filter(s=>s.source&&!s.coincident);
+ const through=picked?[...m.wires.filter(r=>r.panelId===picked.id&&r.kind==='main'),
+  ...m.joints.filter(r=>r.panelId===picked.id&&r.id.startsWith('cross:'))]:[];
+ const throughW=through.filter(r=>r.w!==null).reduce((a,r)=>a+r.w,0);
+ const downstream=picked?.knownW==null?null:Math.max(0,picked.knownW-throughW);
  const list=m[tab].filter(r=>(!picked||(tab==='panels'?r.id:r.panelId)===picked.id)&&
   (!state.only||(tab==='panels'?r.missing:r.w===null)));
  const unresolved=m.devices.filter(d=>d.w===null).length,unresolvedR=m.joints.filter(r=>r.w===null).length,
@@ -125,6 +130,9 @@ function draw(m,state){
  <span>Все отходящие при 100% In: <b>${scenario(q.peakW,q.peakComplete)}</b></span>
  <span>С учётом ввода (${fmt(t.requestedPct)}%): <b>${scenario(q.balancedW,q.balancedComplete)}</b></span></div>
  </div>
+ ${overloaded.length?'<div class="th-notice" role="status"><b>'+(peak?'100% отходящих не являются одновременной нагрузкой':'Нагрузка выше предела ввода')+'</b>. '+
+  overloaded.map(s=>'Секция '+E(s.section)+': '+fmt(s.demandA)+' А при доступных '+fmt(s.limit)+' А').join(' · ')+
+  (peak?'. Для оценки общего нагрева щита сравните с режимом «По доступному току ввода».':'')+'</div>':''}
  ${!z.count?'<div class="th-notice">Добавьте аппараты на схему и выполните компоновку НКУ.</div>':
  detail.length?`<div class="th-notice" role="status"><b>Для расчёта заполните:</b> ${detail.join(' · ')}</div>`:''}
  <div class="th-controls">
@@ -149,7 +157,11 @@ function draw(m,state){
  <span class="th-bar">${Object.keys(lab).map(k=>`<i title="${lab[k]}: ${fmt(c[k])} Вт" style="background:${colors[k]};width:${100*(c[k]??0)/max}%"></i>`).join('')}</span></button>`).join('')}</div>
  <div class="th-nav">${Object.entries(tabs).map(([k,v])=>`<button type="button" data-th-tab="${k}" aria-pressed="${tab===k}">${v} <b>${m[k].length}</b></button>`).join('')}
  <label class="th-issue-toggle"><input type="checkbox" data-th-issues ${state.only?'checked':''}>Только незаполненные</label></div>
- <p>${picked?'<b>'+panelLabel(picked)+' · </b>':''}</p>
+ ${picked?'<div class="th-guide th-panel-balance"><b>'+panelLabel(picked)+'</b> · '+
+  'Главная шина через панель и её межпанельные стыки: <b>'+wat(throughW)+' Вт</b> · '+
+  'Аппараты, местные пути и прочие потери: <b>'+wat(downstream)+' Вт</b>.'+
+  (through.some(r=>r.w===null)?' В транзите есть участки без данных.':'')+
+  (picked.missing?' Сумма неполная.':'')+'</div>':''}
  <div class="th-table-wrap"><table><thead><tr><th>Колонна</th>${headers[tab].map(k=>'<th>'+k+'</th>').join('')}</tr></thead><tbody>
  ${list.map(r=>{const c=tab==='panels'?r:m.panels.find(x=>x.id===r.panelId);return `<tr><td><b>${c?.n??'—'}</b></td>${rowRender[tab](r,t)}</tr>`}).join('')||
  `<tr><td colspan="${headers[tab].length+1}">${state.only?'Все данные заполнены.':'Нет строк для выбранных условий.'}</td></tr>`}

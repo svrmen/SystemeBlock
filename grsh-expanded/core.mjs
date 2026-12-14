@@ -1,7 +1,7 @@
 import {motorCopyProducts} from './motor-copies.mjs';
 import {buildSmartAvrProfile} from './smart-avr.mjs';
 import {withMotorSolids} from './motor-plate-view.mjs';
-import {isDirectMotorFeed,motorOwner,motorProducts,motorIssues,restoreMotorColumns,assertMotorChains,syncMotorColumns,motorPlate,motorDropPlan} from './motor-chain.mjs';
+import {motorBoardProfile,isDirectMotorFeed,motorOwner,motorProducts,motorIssues,restoreMotorColumns,assertMotorChains,syncMotorColumns,motorPlate,motorDropPlan} from './motor-chain.mjs';
 import {directMotorPads,directMotorBranch,ccbConnectionSolids,ccbPhaseOffset,horizontalCcbPad} from './ccb-connections.mjs';
 import {ccbInputGroup,ccbGroupPose,ccbGroupRoutes,ccbEdgeLevels,ccbEdgeArrangement,
  sharedInputGroup,canShareCcb,isSmallSharedCcb} from './ccb-inputs.mjs';
@@ -1048,6 +1048,15 @@ export function placements(p){
      continue;
     }
     const x=rule.capacity>1&&!d.motorChain?.integrated&&d.id!==c.integratedIncomer?left+100+size[0]/2+d.lane*size[0]:left+c.width*(index+.5)/row.length;
+    // Change the placement itself so terminal positions, copper paths, 2D
+    // projections and all 3D representations use the same depth.
+    const board=d.motorChain?.integrated&&d.columnId===c.id&&d.role==='feeder'&&
+     d.frame.startsWith('CCB')&&d.kind==='breaker'&&!d.upstream&&c.devices.length===1&&motorBoardProfile(c,d);
+    if(board){
+     if(d.frame==='CCB250'&&d.poles===3&&!d.customSize)size[2]=124.85;
+     result.push({d,c,size,x,y,z:board.motorPlane-size[2]/2,slotHeight,rule,motorBoard:board});
+     continue;
+    }
     const z=p.settings.form==='2b'?COMMON_FACE_DEPTH-faceDepth({z:0,frame:d.frame,poles:d.poles,dep:size[2]}):180;
     result.push({d,c,size,x,y,z,slotHeight,rule,...ccbGroupPose(p,d,c)});
    }
@@ -1211,6 +1220,14 @@ for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)c
   d.orientation==='horizontal'&&d.frame.startsWith('CCB')&&!d.upstream&&!horizontalIntegratedIncomer(p,c);
  for(const pos of mountPoses){
   const {d,c,x,y,z,size,slotHeight,rule}=pos,key=c.id+':'+y;
+  if(pos.motorBoard){
+   const {x:margin,w,dep,motorPlane}=pos.motorBoard;
+   const height=slotHeight-(d.orientation==='horizontal'?0:8);
+   box('plate',d.id,mainFrameX(c)+margin+w/2,y,motorPlane+dep/2,w,height,dep,{motorPlane});
+   box('device',d.id,x,y,z,...size,{frame:d.frame,poles:d.poles,orientation:d.orientation,role:d.role,mount:d.mount,
+    motorPlane,motorPlateHeight:height});
+   continue;
+  }
   const rear=z+(d.frame==='CCB250'&&d.poles===3?124.85:size[2])/2;
   if(isModular(d)){
    const center=mainFrameX(c)+c.width/2;

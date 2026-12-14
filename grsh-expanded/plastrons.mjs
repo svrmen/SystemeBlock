@@ -21,8 +21,11 @@ export function plastrons(geometry) {
   const rows=[...new Set(devices.map(b=>b.y))].sort((a,b)=>a-b);
   return rows.map((y,i)=>{
    const bottom=i?(rows[i-1]+y)/2:door.y-door.h/2,top=i+1<rows.length?(y+rows[i+1])/2:door.y+door.h/2;
-   const row=devices.filter(b=>b.y===y),center=(bottom+top)/2;
-   return {...door,category:'plastron',y:center,h:top-bottom,z:Math.min(...row.map(faceDepth))+8,dep:3,
+   const row=devices.filter(b=>b.y===y),motorHeight=row.length===1&&row[0].motorPlateHeight;
+   // A plastron follows only this QF row; extending the bezel through the
+   // contactor or soft starter below would intersect the deeper devices.
+   const center=motorHeight?y:(bottom+top)/2;
+   return {...door,category:'plastron',y:center,h:motorHeight||top-bottom,z:Math.min(...row.map(faceDepth))+8,dep:3,
     holes:holes.filter(h=>Math.abs(h.y+door.y-y)<.01).map(h=>({...h,y:h.y+door.y-center}))};
   });
  });

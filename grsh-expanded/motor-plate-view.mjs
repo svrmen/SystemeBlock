@@ -16,7 +16,7 @@ const ratingTag=a=>{
 const group=(project,c)=>motorPlate(project,c);
 const plateKey=p=>[p.kind??'',p.x,p.y,p.w,p.h].join(':');
 function plateGroups(items){const buckets=new Map();for(const a of items){const k=plateKey(a.plate);if(!buckets.has(k))buckets.set(k,[]);buckets.get(k).push(a);}return [...buckets.values()];}
-const plane=(items)=>Math.max(385,...items.map(a=>a.d+63));
+const plane=items=>items[0].plate.motorPlane;
 const text=(g,x,y,w,s,h,id,smart=false)=>{
  const value=clean(s);if(!value)return;
  const len=[...value].length,sz=Math.min(h,w/(Math.max(1,len)*.65));
@@ -191,8 +191,8 @@ export function paintMotorPlan(g,project,model,left,y){
   const seen=new Set(), lanes=[];
   for(const same of plateGroups(items)){const a=same[0],p=a.plate,k=[p.x,p.w].join(':');
    if(seen.has(k))continue;seen.add(k);
-   g.rect(X+p.x,Y-4,p.w,4,'MOUNT',id);
-   g.rect(X+p.x,Y-4,p.w,4,'HIT',plateTarget(g,a));
+   g.rect(X+p.x,Y-p.dep,p.w,p.dep,'MOUNT',id);
+   g.rect(X+p.x,Y-p.dep,p.w,p.dep,'HIT',plateTarget(g,a));
   }
   for(const a of [...items].sort((a,b)=>a.x-b.x)){
    const last=lanes.at(-1),end=a.x+a.w;
@@ -214,8 +214,8 @@ export function withMotorSolids(p,model){
   const z=plane(items),x0=mainFrameX(c);
   const block=(a,key,x,y,w,h,near,far,isPlate=false)=>solids.push({category:key,id:c.id,motorMount:true,
    motorTarget:targetKey(a,isPlate?'plate:'+(a.plate.kind??'km'):null),motorPart:isPlate?null:a.id,deviceId:a.deviceId,x:x0+x+w/2,y:model.height-y-h/2,
-   z:(near+far)/2,dep:far-near,w,h});
-  for(const same of plateGroups(items)){const a=same[0],p=a.plate;block(a,'plate',p.x,p.y,p.w,p.h,z,z+4,true);}
+   z:(near+far)/2,dep:far-near,w,h,motorPlane:z});
+  for(const same of plateGroups(items)){const a=same[0],p=a.plate;block(a,'plate',p.x,p.y,p.w,p.h,z,z+p.dep,true);}
   for(const a of items){
    const f=z-a.d;
    const box=(k,u,v,w,h,lo,hi)=>block(a,k,a.x+a.w*u,a.y+a.h*v,w*a.w,h*a.h,f+a.d*lo,f+a.d*hi);

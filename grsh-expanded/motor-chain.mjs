@@ -277,29 +277,37 @@ export function moveMotorPlate(p,id,offsetMm,kind){
  }
  d.motorChain.plateOffsetMm=Math.round(offsetMm);return p;
 }
+// One datum on the FRONT of the steel board, measured from the door.
+ // An integrated feeder follows the board, not the common front bezel plane.
+export function motorBoardProfile(c,d){
+ const m=d?.motorChain;if(!m||m.columnId!==c?.id)return null;
+ const depth=[m.contactor,...(m.starter?[m.softStarter]:[]),
+  ...(Array.isArray(m.softStarterCopies)?m.softStarterCopies:[])].map(v=>Number(v?.d)).filter(Number.isFinite);
+ if(m.integrated&&canCombine(d))depth.push(deviceSize(d)[2]);
+ return {x:50,w:c.width-100,motorPlane:Math.max(385,...depth.map(h=>h+63)),dep:4};
+}
 export function rawMotorPlate(p,c){
  const d=motorOwner(p,c);
  if(!d||errors(p,d,c).length)return [];
  const m=d.motorChain,plan=platePlan(p,d),{row}=plan;
  const h=plan.compact?plan.h:plan.available;
  const shift=plan.compact?(row.bottom?plan.available-h-plan.shift:plan.shift):0;
- const plate={x:50,y:plan.base+shift,w:c.width-100,h};
+ const board=motorBoardProfile(c,d),plate={...board,y:plan.base+shift,h};
  const gap=motorGap(m),extra=plate.h-m.contactor.h-(m.starter?m.softStarter.h+2*gap:0);
  let breaker;
  if(row.size){
   const [w,h,depth]=row.size;
   breaker={deviceId:d.id,label:d.name,ref:article(d)?.code||'',rating:d.tripRating||d.rating,poles:d.poles,orientation:row.orientation,w,h,d:depth,x:(c.width-w)/2,y:row.center-h/2};
-  if(m.plateLayout?.qf){
-   const modules=m.plateLayout.qf.m,height=modules*pitch-(row.orientation==='horizontal'?0:8);
-   breaker.plate={kind:'qf',x:35,y:row.center-height/2,w:c.width-70,h:height,modules};
-  }
+  const modules=m.plateLayout?.qf?.m??moduleRule({...d,orientation:row.orientation},p.settings.form).m;
+  const height=modules*pitch-(row.orientation==='horizontal'?0:8);
+  breaker.plate={...board,kind:'qf',y:row.center-height/2,h:height,modules};
  }
  let y=plan.compact?motorPad(m):extra/2;
  function item(kind,v){
   const {w,h,d:depth,ref}=v,starter=kind==='starter';
   const part=resolve(starter?'Uz':'Km',v);
   const key=starter?'uz':'km',r=m.plateLayout?.[key],origin=busReserve(p,d);
-  const face=r?{kind:key,x:50,y:areaTop+(sideOf(p,d)?mountingModules-origin-r.s-r.m:origin+r.s)*pitch,w:c.width-100,h:r.m*pitch}:plate;
+  const face=r?{...board,kind:key,y:areaTop+(sideOf(p,d)?mountingModules-origin-r.s-r.m:origin+r.s)*pitch,h:r.m*pitch}:plate;
   return {id:d.id+(starter?':UZ':':KM'),deviceId:d.id,kind,ref,label:motorLabel(d,kind),...(part?{a:part.a,kw:part.kw,block:part.block}:{}),
    title:(starter?'УПП':'Контактор')+(ref?' · '+ref:''),x:(c.width-w)/2,
    y:r?face.y+(face.h-h)/2:plate.y+(row.bottom?plate.h-y-h:y),w,h,d:depth,plate:face,...(breaker?{breaker}:{}),lane:0};

@@ -1,5 +1,5 @@
 import {paintMotorDetails,paintMotorPlan} from './motor-plate-view.mjs';
-import {isDirectMotorFeed} from './motor-chain.mjs';
+import {isDirectMotorFeed,motorPlate} from './motor-chain.mjs';
 import {avrAssemblyPlan,buildCabinetView,buildGeometry,clone,columnLabel,columnWidth,mainBus,placements} from './core.mjs';
 import {frameParts,mainFrameX} from './cabinet-routing.mjs';
 import {drawMeter} from './smart-pm-drawing.mjs';
@@ -254,10 +254,10 @@ function addCopper(g,model,planTop=null){
  }
 }
 
-function ccbAssembly(g,pose,start,cx,cy){
+function ccbAssembly(g,pose,start,cx,cy,drawPlate=true){
  const {d}=pose,small=smallCcb.has(d.frame),horizontal=d.orientation==='horizontal',four=d.poles===4;
  const w=small?(four?140:105):(four?185:140),h=small?161:256;
- if(horizontal){
+ if(horizontal&&drawPlate){
   const fixed=d.mount==='fixed';
   const modules=ccbHorizontalModules(d);
   const name=`MP_SPC${small?250:630}_${d.poles}P_${modules}M_H`;
@@ -362,10 +362,17 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
    }
   }else if(c.width===700&&catalogCcb(d)){
    const horizontal=d.orientation==='horizontal';
-   if(!horizontal&&smallCcb.has(d.frame))addBlock(g,'MP_SPC250_V',start+50,cy-125);
+   // The template's MP_SPC250_V is 600 x 300 mm. Its 6M footprint
+   // must not overlap a 5M motor feeder's next (KM) mounting plate.
+   const board=d.motorChain?.integrated&&d.motorChain.columnId===c.id
+    ?motorPlate(project,c).find(a=>a.breaker)?.breaker?.plate:null;
+   const stock=horizontal?ccbHorizontalModules(d)*50:smallCcb.has(d.frame)?300:0;
+   const custom=board&&(board.w!==600||board.h!==stock);
+   if(custom)g.rect(start+board.x,top+board.y,board.w,board.h,'MOUNT',d.id);
+   else if(!horizontal&&smallCcb.has(d.frame))addBlock(g,'MP_SPC250_V',start+50,board?top+board.y:cy-125);
    const spacing=poses[0].size[0];
    for(const [i,p] of poses.entries()){
-    const [x,labelY,size,centered]=ccbAssembly(g,p,start,center+(i-(poses.length-1)/2)*spacing,cy);
+    const [x,labelY,size,centered]=ccbAssembly(g,p,start,center+(i-(poses.length-1)/2)*spacing,cy,!custom);
     labels.push([x,labelY,p.d.name,size,'APPARATUS_MARK',p.d.id,centered]);
    }
    if(horizontal&&!cutaway){
@@ -533,8 +540,8 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
   const individual=project.settings.scheme==='two-one'&&geometry.avrPanel?.columnId&&c.role==='incoming';
   // Placement offsets are measured above the plinth. The motor plate and
   // the 3D breaker both use this datum; do not lower their native QF by 100.
-  const directMotor=installed.some(({d})=>isDirectMotorFeed(project,d,c));
-  const rows=nativeRows(installed,bottom-(c.sharedIncomers||individual||directMotor?model.plinthHeight:0));
+  const integratedMotor=installed.some(({d,motorBoard})=>motorBoard||isDirectMotorFeed(project,d,c));
+  const rows=nativeRows(installed,bottom-(c.sharedIncomers||individual||integratedMotor?model.plinthHeight:0));
   const avr=c.id===avrAssembly?.columnId?{...avrAssembly,inside:showAutomationInternal}:c.id===avrColumn;
   const cutaway=!avr&&c.width===700&&project.settings.form==='2b'&&c.role==='feeder'&&
    installed.length>0&&

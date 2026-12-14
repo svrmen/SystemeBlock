@@ -258,6 +258,11 @@ const first3=v=>v.slice(0,3);
 const loadAt=(rows,axis,pos,start)=>combine(rows.filter(r=>range(pos,start,r[axis])));
 function thermalNetwork(p,t,{devices,sections},issues){
  const wires=[],joints=[],membership=new Map(devices.map(d=>[d.id,d]));
+ // Only compare an ACB1 08 rear H/V take-off with the manufacturer's 5 mm
+ // unpainted Cu example. It is not a mandatory cross-section, an as-built
+ // dimension, or an instruction to silently replace the routed package.
+ const acb08=new Map(p.devices.filter(d=>d.frame==='ACB1'&&d.kind==='breaker'&&Number(d.rating)===800)
+  .map(d=>[d.id,d.connection??article(d)?.connection]));
  const g=buildGeometry(p),pos=new Map(placements(p).map(q=>[q.d.id,{x:q.x,y:q.y+100}]));
  const panels=p.columns.map((c,i)=>({id:c.id,x:c.x,end:c.x+columnWidth(c),n:i+1,section:c.section}));
  const panelAt=x=>panels.find(c=>x>=c.x&&x<c.end)?.id??null;
@@ -270,12 +275,12 @@ function thermalNetwork(p,t,{devices,sections},issues){
   const end=r.points.at(-1);
   terminals.set(d.id,{x:end[0],y:end[1]});
  }
- const busRow=(id,label,panelId,section,kind,lengthMm,b,amps,source,flags=[])=>{
+ const busRow=(id,label,panelId,section,kind,lengthMm,b,amps,source,flags=[],terminalReview='')=>{
   const areaMm2=number(b?.area,1e-6);
   const resistance=copperResistance({lengthMm,areaMm2,temperature:t.temperature,kAC:t.kAC});
   if(resistance===null)flags.push('Нет длины или сечения');
   if(b?.adequate===false||b?.rating&&Math.max(...amps)>b.rating+.001)flags.push('Проверить ток пакета');
-  wires.push({group:'copper',id,name:label,panelId,section,kind,lengthMm,areaMm2,amps,source,
+  wires.push({group:'copper',id,name:label,panelId,section,kind,lengthMm,areaMm2,amps,source,...(terminalReview?{terminalReview}:{}),
    layout:b?.width?[b.rows,b.count,b.width,b.thickness].join(' × '):'',rMicro:resistance===null?null:resistance*1e6,
    w:resistance===null?null:resistance*sq(amps),flags});
  };
@@ -332,7 +337,16 @@ function thermalNetwork(p,t,{devices,sections},issues){
     if(vertical&&!taps.length)flags.push('Нет привязанных отводов');
     if(!d&&taps.some(tap=>tap.poles<3)&&!p.settings.neutral)flags.push('Проверьте обратный проводник N');
     const desc=sources.bus+' · '+r.id+' · '+axis.toUpperCase()+' '+a+' → '+b+' мм; '+(horizontal?'Y':'X')+' = '+fixed+' мм';
-    busRow(r.id,label,owner,s.section,r.type,b-a,r.b,amps,desc,flags);
+    const rear=d&&acb08.get(d.id),area=number(r.b?.area,1e-6);
+    let terminalReview='';
+    if(['H','V'].includes(rear)&&area!==null&&area<500){
+     terminalReview=d.name+' · ACB1 800 А, заднее присоединение '+rear+': по модели '+area+
+      ' мм² на фазу. В рекомендациях для неокрашенной меди толщиной 5 мм: 2 × 50 × 5 = 500 мм² на фазу '+
+      '(SystemePact ACB 2026, PDF 59–60). Сверить профиль комплекта SystemeBlock и полную длину по монтажному чертежу. Потери по модели в плоскости фасада.';
+     flags.push(terminalReview);
+     issue(issues,terminalReview);
+    }
+    busRow(r.id,label,owner,s.section,r.type,b-a,r.b,amps,desc,flags,terminalReview);
     if(isMain&&horizontal&&q>low&&a>low&&panels.some(c=>c.x===a)){
      contact('cross:'+s.section+':'+fixed+':'+a,'Стык главных шин · граница колонн',owner,s.section,amps,1,r.id+' · X = '+a+' мм',r.b?.rating);
     }
