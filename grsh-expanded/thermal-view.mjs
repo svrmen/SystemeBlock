@@ -223,7 +223,7 @@ export function renderThermal(surface,project,{change,download}={}){
    const t=p.thermal&&typeof p.thermal==='object'&&!Array.isArray(p.thermal)?{...p.thermal}:{};
    const row=area==='settings'?t:{...readField(t[area],id)};
    if(value===null)delete row[key];else row[key]=value;
-   if(!isCategory(t.mode)&&t.mode!=='balanced'&&(key==='loadPct'||(key==='currentA'&&m.devices.find(r=>r.id===id)?.role==='feeder')))t.mode='custom';
+   if(!isCategory(t.mode??m.settings.mode)&&(t.mode??m.settings.mode)!=='balanced'&&(key==='loadPct'||(key==='currentA'&&m.devices.find(r=>r.id===id)?.role==='feeder')))t.mode='custom';
    if(key==='watts')row.signature=m.devices.find(r=>r.id===id)?.signature;
    if(area!=='settings')t[area]={...t[area],[id]:row};
    p.thermal=t;

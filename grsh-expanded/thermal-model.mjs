@@ -95,11 +95,19 @@ export function lossReference(d,custom={}){
 }
 const categoryModes=['category2','reserve1','reserve2'];
 const isCategory=t=>categoryModes.includes(t.mode);
+// User's standard: a normally open tie, two separate incomers; other
+// topologies keep their existing defaults and an explicit scenario wins.
+function defaultHalfLoad(p){
+ const main=number(p.settings?.mainCurrent,400,6300);
+ if(p.settings?.scheme!=='two-tie'||main===null)return false;
+ const devices=p.devices??[],inputs=devices.filter(d=>d.role==='incoming'),ties=devices.filter(d=>d.role==='tie');
+ return inputs.length===2&&inputs.some(d=>d.section===1)&&inputs.some(d=>d.section===2)&&ties.length===1&&ties[0].section===1;
+}
 export function thermalSettings(p){
  const t=p.thermal??{};
  const requestedPct=number(t.loadPct,0,100)??100;
  const hasCustom=requestedPct!==100||(p.devices??[]).some(d=>d.role==='feeder'&&number(read(t.devices,d.id)?.currentA)!==null);
- const mode=['peak','balanced','custom',...categoryModes].includes(t.mode)?t.mode:hasCustom?'custom':'peak';
+ const mode=['peak','balanced','custom',...categoryModes].includes(t.mode)?t.mode:defaultHalfLoad(p)?'category2':hasCustom?'custom':'peak';
  return {mode,requestedPct,
   jointKind:['mixed','bolted','welded','unknown'].includes(t.jointKind)?t.jointKind:'mixed',
   boltedUOhm:number(t.boltedUOhm,1e-6,1e6),weldedUOhm:number(t.weldedUOhm,0,1e6)??0,
