@@ -1,3 +1,4 @@
+import {pmPlan} from './smart-pm.mjs';
 import {sections} from './core.mjs';
 import {mountLabel} from './catalog.mjs';
 import {article,breakingCapacity} from './references.mjs';
@@ -155,6 +156,7 @@ export function surveyOrder(p) {
 
 function deviceRows(p) {
  const panels = new Map(p.columns.map((c,i)=>[c.id,i+1]));
+ const meters=new Map(pmPlan(p).meters.map(m=>[m.deviceId,m]));
  const placeholder = ()=>'';
  return [
   ['Номер панели / обозначение фидера',d=>`${panels.get(d.columnId)||'—'} / ${d.name}`],
@@ -179,10 +181,10 @@ function deviceRows(p) {
    ['Дифференциальный ток, мА',d=>modularReference(d)?.residualMa],
   ]:[]),
   ['Артикул',d=>article(d)?.code||''],
-  ['Трансформатор тока, коэффициент',placeholder],
+  ['Трансформатор тока, коэффициент',d=>meters.get(d.id)?.ct?.ratio??''],
   ['Амперметр',placeholder],
   ['Вольтметр',placeholder],
-  ['Счётчик',placeholder],
+  ['Счётчик',d=>meters.get(d.id)?.ref??''],
   ['Термомониторинг',placeholder],
   ['Управление и сигнализация HMI',placeholder],
   ['Наименование потребителя',placeholder],

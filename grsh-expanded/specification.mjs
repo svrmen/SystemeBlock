@@ -1,3 +1,5 @@
+import {pmPlan} from './smart-pm.mjs';
+import {ctByRef} from './dek-ct.mjs';
 // Specification (2).dwg — A3 in millimetres. Table from proxy 1CA27D,
 // cross-checked against 1CA2C6, 1CA30F & 1CA358. Values are from this project,
 // never from the sample (its unit-mass cells include package masses and #N/A).
@@ -189,6 +191,19 @@ export function constructionAssembly(project){
 export function specificationRows(project){
  const p=clone(project);
  const spec=specificationFromBom(bom(p,'summary'));
+ const groups=new Map();
+ for(const m of pmPlan(p).meters){
+  if(!m.ct.item||!m.ct.qty)continue;
+  const a=m.ct.item;
+  if(!groups.has(a.ref))groups.set(a.ref,{a,qty:0,locations:[]});
+  const g=groups.get(a.ref);g.qty+=m.ct.qty;g.locations.push(m.position);
+ }
+ for(const {a,qty,locations} of groups.values()){
+  const name='Трансформатор тока '+a.family+' · '+a.primaryA+'/5 А · '+a.classLabel+' · '+a.va+' В·А';
+  const position='П.'+(spec.issues.length+1),ct=makeRow({name,qty,unit:'шт',category:'smart',positions:locations.join(', '),orderConfirmed:false,designation:a.family+(a.window?'-'+a.window:'')},position,'issues');
+  ct.candidateRef=a.ref;ct.manufacturer='DEKraft';ct.status='engineering';ct.measurementCt=true;
+  spec.issues.push(ct);
+ }
  const assembly=constructionAssembly(p);
  if(assembly)spec.materials.push(assembly);
  return spec;
@@ -206,24 +221,21 @@ export function specificationPrintRows(project,spec=specificationRows(project)){
   for(const item of [...spec.rows,...spec.issues,...spec.materials]){
    if(item.category!==category||!positive(item.qty)||!item.unit)continue;
    const assembly=category==='construct'&&item.section==='materials';
-   const tt=!item.ref&&!item.candidateRef&&/^Трансформатор тока для PM\d+/iu.test(item.name);
    const ref=item.ref||item.candidateRef||'';
-   if(!assembly&&!tt&&!ref)continue;
-   if(item.section==='issues'&&(!tt&&(item.status!=='engineering'||!ownSku(ref))))continue;
+   if(!assembly&&!ref)continue;
+   const allowedCt=item.measurementCt===true&&item.manufacturer==='DEKraft'&&ctByRef.has(ref)&&category==='smart';
+   if(item.section==='issues'&&(item.status!=='engineering'||!ownSku(ref)&&!allowedCt))continue;
    if(item.section==='issues'&&(/^SPC-(?:MCOM-BOX|MA[23]-)/iu.test(ref)||/несовместим|не совместим/iu.test(item.reason)))continue;
    let name=item.name;
    if(item.candidateRef&&name.startsWith(item.candidateRef+' · '))name=name.slice(item.candidateRef.length+3);
    if(assembly)name=name.replace(/^Конструктив · SystemeBlock;\s*/u,'SystemeBlock · ').replace(/ \(по настройке\)| \(частично\)/gu,'')
     .split('; ').filter(s=>!s.includes('не задан')).join('; ');
-   if(tt)name=name.replace(/ · ввод \d+\s*А$/iu,'');
    const type=assembly&&!item.dimensions?'':item.designation;
    const qty=Number(item.qty),unit=item.unit;
-   const manufacturer=tt?'':item.manufacturer||'Systeme Electric';
+   const manufacturer=allowedCt?'DEKraft':item.manufacturer||'Systeme Electric';
    const mass=item.mass??massData.get(ref)?.kg??null;
-   const same=tt?result.find(v=>v.category===category&&!v.ref&&v.name===name):null;
-   if(same){same.qty+=qty;same.cells[6]=number(same.qty);continue;}
    const position=(rank.indexOf(category)+1)+'.'+(++seq);
-   const note=mass===null?'':number(mass*qty);
+   const note='';
    const cells=[position,name,type,ref,manufacturer,unit,number(qty),mass===null?'':number(mass),note];
    result.push({position,name,designation:type,ref,manufacturer,unit,qty,mass,note,cells,category,
     section:item.section,status:item.status,orderConfirmed:item.status==='ready',positions:item.positions});

@@ -6,7 +6,7 @@ export function opposedPreview(p,g,aisle=1500){
  const cut=second.x;
  if(source.x>=cut||sorted.some(c=>c.x>=cut&&c.section!==2))throw Error('Сначала расположите колонны секции 1 и секционник перед колоннами секции 2.');
  const gap=Number(aisle);
- if(!Number.isFinite(gap)||gap<800||gap>4000)throw Error('Для тестового вида задайте проход от 800 до 4000 мм.');
+ if(!Number.isFinite(gap)||gap<800||gap>4000)throw Error('Для вида задайте проход от 800 до 4000 мм.');
  const span=Math.max(cut,g.width-cut),offset1=(span-cut)/2,offset2=(span-(g.width-cut))/2;
  const transform=(section,x,y,z)=>section===1?[offset1+x,y,-z]:[offset2+g.width-x,y,gap+z];
  const solids=[],crossings=[];
@@ -16,7 +16,7 @@ export function opposedPreview(p,g,aisle=1500){
  }
  if(!crossings.length)throw Error('Межсекционное шинное соединение не найдено.');
  // Only the outgoing connection from the tie may cross the aisle.
- if(crossings.some(b=>b.section!==2||!['HBB-2','TIE-OUT-'+tie.id].includes(b.id)))throw Error('Эта ручная трассировка пока не поддерживается тестовым видом.');
+ if(crossings.some(b=>b.section!==2||!['HBB-2','TIE-OUT-'+tie.id].includes(b.id)))throw Error('Эта ручная трассировка пока не поддерживается видом.');
  const receive=sorted.find(c=>c.section===2&&c.role==='incoming')||second;
  const exitX=mainFrameX(source)+source.width/2,entryX=mainFrameX(receive)+receive.width/2;
  const topY=2125,bridgeY=2800,shaftZ=Math.min(g.depth-150,Math.max(350,g.depth*.65));

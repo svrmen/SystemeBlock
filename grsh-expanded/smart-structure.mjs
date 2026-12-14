@@ -155,7 +155,6 @@ export function smartStructureDrawing(network=null){
   }
  }
  text(LEFT,37,W-LEFT-40,'УМНЫЙ ЩИТ · СТРУКТУРНАЯ СХЕМА',29,'SMART_TEXT',false);
- text(LEFT,71,W-LEFT-40,'Функциональные связи · расположение вводов условное · номера клемм и адреса не назначены',16,'SMART_MUTED',false);
  box(LEFT,94,W-LEFT-32,342,'SMART_PANEL_FILL');
  text(20,144,135,'АСУ / HMI',16,'SMART_TEXT',false);
  if(upper[1].length)text(20,393,135,upper[1].some(n=>n.kind==='avr')?'ПЛК / АВР':'ПЛК',16,'SMART_TEXT',false);
@@ -380,7 +379,7 @@ export function smartStructureDrawing(network=null){
   const labelX=icon.x+icon.w+7,room=x+w-labelX-8;
   const radio=profile.find(e=>e.kind==='zigbee'),ref=node.frame||node.ref||node.gatewayRef||node.candidateRef||captions[node.kind];
   const desc=meter?'Ввод '+meter.position+' · дверь':node.interface==='zigbee'?'Zigbee · '+(radio?.qty||node.qty||1):[ref,node.trip?.replace(/^SystemeLogic /,''),
-    node.status==='missing'?'уточнить':node.proposed?'проект':link?.signals].filter(Boolean).join(' · ');
+    node.status==='missing'?'Не назначено':node.proposed?'проект':link?.signals].filter(Boolean).join(' · ');
   text(labelX,y+(sub?14:20),room-(radio?18:0),node.label,17,'SMART_TEXT',false);
   text(labelX,y+(sub?32:43),room,desc,12,node.status==='missing'?'SMART_WARN':'SMART_MUTED',false);
   if(sub)text(labelX,y+48,room,sub,12,pmStatus?(pmStatus==='Нет маршрута'?'SMART_WARN':'SMART_TCP'):control?(discrete.some(e=>e.projectedOnly)?'SMART_WARN':'SMART_DO'):channelText?'SMART_TEXT':req?'SMART_AVR':'SMART_RTU',false);
@@ -390,7 +389,7 @@ export function smartStructureDrawing(network=null){
    rows:profile.map(e=>({name:e.contact||e.accessories||e.via||e.kind,port:e.kind,signals:e.signals,
     via:e.open?'Не назначено':[positions.get(e.from===node.id?e.to:e.from)?.node.label,
      assignmentText(e,n)||null,
-     e.kind==='rtu'&&[1,2].includes(e.port)?'P'+e.port+' (проект)':null,
+     e.kind==='rtu'&&[1,2].includes(e.port)?'P'+e.port:null,
      e.avrRequest?'Запрос АСУ к контроллеру АВР':null].filter(Boolean).join(' · ')})),
    supplyNote:meter?meterNote:node.supplyNote});
  }
@@ -414,12 +413,12 @@ export function smartStructureDrawing(network=null){
   text(x+33,y,112,label,14,'SMART_TEXT',false);
  }
  text(20,1064,135,'Статус',15,'SMART_TEXT',false);
- for(const [i,label] of ['Сплошная — назначено в проекте','Штриховая — требует подтверждения','Открытый конец — связь не назначена'].entries()){
+ for(const [i,label] of ['Сплошная — назначено в проекте','Штриховая — проектная связь','Открытый конец — связь не назначена'].entries()){
   const x=LEFT+410*i,y=1064;
   line({x,y},{x:x+55,y},'SMART_TEXT',i===1);
   if(i===2){g.circle(x+55,y,4,'SMART_WARN');text(x+63,y,14,'?',15,'SMART_WARN',false);}
   text(x+83,y,323,label,14,'SMART_TEXT',false);
  }
- text(LEFT,1091,W-LEFT-30,'Пересечение без точки — не соединение. Назначение в проекте не подтверждает монтаж. Цвет обозначает тип связи, а не цвет провода.',14,'SMART_MUTED',false);
+ text(LEFT,1091,W-LEFT-30,'Пересечение без точки — не соединение',14,'SMART_MUTED',false);
  return g;
 }

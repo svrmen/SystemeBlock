@@ -46,7 +46,7 @@ function drawBadge(g,b,n){
  const {x,y,w,h}=b,id=n.id,k=n.kind,layer=k==='avr'?'SMART_CONTROL':'SMART_TCP';
  const titles={plc:'SystemePLC S250',switch:'SystemeSwitch',hmi:'SystemeHMI SGU',scada:'АСУ здания',avr:'АВР'};
  const roles={plc:'ПЛК · сбор данных',switch:'Коммутатор Ethernet',hmi:'Панель оператора',scada:'Верхний уровень',avr:'Контроллер АВР'};
- const status=n.status==='missing'?'Выбрать модель':n.proposed||n.status!=='existing'?(k==='hmi'?'Опция · уточнить':'Предложение'):'В проекте';
+ const status=n.status==='missing'?'Выбрать модель':n.proposed||n.status!=='existing'?(k==='hmi'?'Опция':'Предложение'):'В проекте';
  g.rect(x,y,w,h,'SMART_CARD_FILL',id);
  const iconW=Math.min(80,w*.25);
  drawHardware(g,k,{x:x+9,y:y+11,w:iconW,h:h-22},n);
@@ -110,7 +110,7 @@ function aliasBoxes(g,nodes,panels,right,top){
   const corners=[[x,y],[x+b.w,y],[x+b.w,y+b.h],[x,y+b.h]];
   for(let i=0;i<4;i++)stroke(g,corners[i],corners[(i+1)%4],'SMART_RTU',n.id,true);
   label(g,x+6,y+16,b.w-12,n.title,15,'SMART_HEAD',n.id);
-  label(g,x+6,y+42,b.w-12,'Предложение GW',14,'SMART_RTU',n.id);
+  label(g,x+6,y+42,b.w-12,'SystemeGate',14,'SMART_RTU',n.id);
   label(g,x+6,y+64,b.w-12,'Место не выбрано',13,'SMART_WARN',n.id);
   y+=106;right=Math.max(right,rx(b));
  }
@@ -588,6 +588,75 @@ function endSymbol(g,t,id,layer,continuation){
   g.line(x-2.7,y+2.7,x+2.7,y-2.7,'SMART_WARN',id);
  }
 }
+function replanGatewayRisers(edges,nodes,panels,boxes,bounds,fixed){
+ const bays=[...panels.values()].flatMap(p=>p.bays??[]);
+ const possible=edges.filter(e=>{
+  const a=nodes.get(e.a),b=nodes.get(e.b);
+  return lan(e)&&a?.kind==='gateway'&&!a.logical&&topDevice(b)&&panels.get(a.panelId)?.bays&&
+   !a.offView&&!b.offView&&!e.open&&e.aLead&&e.bLead&&e.bLead.side==='bottom';
+ });
+ const fixedLines=fixed.flatMap(z=>z.points.slice(1).map(([x,y],i)=>{const [u,v]=z.points[i];return {x,y,u,v};}));
+ const chosen=[];
+ const separated=(pts)=>{
+  for(let i=1;i<pts.length;i++){
+   const [x,y]=pts[i],[u,v]=pts[i-1],h=y===v;
+   if([...fixedLines,...chosen].some(l=>{
+    if((l.y===l.v)!==h)return false;
+    const span=h?Math.min(Math.max(x,u),Math.max(l.x,l.u))-Math.max(Math.min(x,u),Math.min(l.x,l.u)):
+      Math.min(Math.max(y,v),Math.max(l.y,l.v))-Math.max(Math.min(y,v),Math.min(l.y,l.v));
+    return span>5&&Math.abs(h?y-l.y:x-l.x)<4;
+   }))return false;
+  }
+  return true;
+ };
+ const distance=(x,b)=>x<b.x?b.x-x:x>b.x+b.w?x-b.x-b.w:0;
+ const kind=bays.some(v=>v.kind==='cable')?'cable':'bus';
+ const within=(x,y)=>x>=bounds.l&&x<=bounds.r&&y>=bounds.t&&y<=bounds.b;
+ const anchor=(box,side,f)=>{
+  const left=side==='left',right=side==='right',top=side==='top',h=left||right;
+  const x=h?(left?box.x:rx(box)):box.x+box.w*f,y=h?box.y+box.h*f:top?box.y:by(box);
+  return {p:[x,y],q:[x+(left?-9:right?9:0),y+(h?0:top?-9:9)],side};
+ };
+ for(const [index,e] of possible.entries()){
+  const a=nodes.get(e.a),b=nodes.get(e.b),orig=e.aLead,t=e.bLead,[tx,ty]=t.q;
+  const previous=e.fan;delete e.fan;delete e.fanPoints;e.needsBay=true;
+  const ordered=bays.filter(v=>v.kind===kind).sort((a,b)=>distance(cx(nodes.get(e.a).bbox),a)-distance(cx(nodes.get(e.a).bbox),b)||a.x-b.x);
+  let found=null;
+  for(const bay of ordered){
+   const choices=[orig,...[cx(a.bbox)<bay.x?'right':'left','top','bottom'].flatMap(side=>[.22,.42,.62,.82].map(f=>anchor(a.bbox,side,f)))];
+   for(const s of choices){
+    const [sx,sy]=s.q;
+    if(!within(sx,sy)||!isClear(s.p,s.q,boxes,a.card?.id??a.id))continue;
+    const xs=[];
+    for(let x=bay.x+22;x<=bay.x+bay.w-22;x+=10)xs.push(x);
+    xs.sort((x,y)=>Math.abs(sx-x)-Math.abs(sx-y));
+    const yIn=uniq([sy,a.bbox.y-12,by(a.bbox)+12,...boxes.flatMap(o=>[o.t-7,o.b+7]).filter(v=>Math.abs(v-sy)<170),...fixedLines.filter(o=>o.y===o.v&&Math.abs(o.y-sy)<130).flatMap(o=>[o.y-5,o.y+5])]);
+    const first=Math.max(ty+12,by(b.bbox)+20),last=Math.min(bay.y-14,sy-10,first+140);
+    const landings=[];
+    for(let y=first+4*(index%4);y<=last;y+=16)landings.push(y);
+    if(previous?.lane>=first&&previous.lane<=last)landings.unshift(previous.lane);
+    for(const x of xs){
+     if(found)break;
+     for(const entry of yIn){
+      if(found)break;
+      if(entry<=bay.y+4||entry>=bay.y+bay.h-4||!within(x,entry)||!isClear(s.q,[sx,entry],boxes)||!isClear([sx,entry],[x,entry],boxes))continue;
+      if(entry===sy&&((s.side==='left'&&x>sx)||(s.side==='right'&&x<sx)))continue;
+      for(const up of landings){
+       if(up>=entry||!within(x,up)||!isClear([x,entry],[x,up],boxes)||!isClear([x,up],[tx,up],boxes)||!isClear([tx,up],t.q,boxes))continue;
+       const pts=simplify([s.p,s.q,[sx,entry],[x,entry],[x,up],[tx,up],t.q,t.p]);
+       if(!separated(pts))continue;
+       e.aLead=s;e.fan={riser:x,landing:tx,lane:up,bayKind:bay.kind,bayPanelId:bay.panelId};e.fanPoints=pts;
+       for(let j=1;j<pts.length;j++){const [x,y]=pts[j],[u,v]=pts[j-1];chosen.push({x,y,u,v});}
+       found=pts;break;
+      }
+     }
+    }
+    if(found)break;
+   }
+   if(found)break;
+  }
+ }
+}
 function connect(g,edge,nodes,find){
  const a=nodes.get(edge.a),b=nodes.get(edge.b),u=edge.aLead,v=edge.bLead;
  const layer=ink[edge.kind],filtered=!!(a?.offView||b?.offView);
@@ -596,7 +665,7 @@ function connect(g,edge,nodes,find){
  const open=!!(edge.open||edge.status==='missing'||!u||!v||filtered||a?.status==='missing'||b?.status==='missing');
  const paths=[];
  if(!open&&(edge.bundlePoints||edge.fanPoints||edge.bindingPoints))paths.push(edge.bundlePoints||edge.fanPoints||edge.bindingPoints);
- else if(!open){
+ else if(!open&&!edge.needsBay){
   const sameRail=edge.kind==='rtu'&&a.kind==='ifm'&&b.kind==='gateway'&&b.sharedIfm&&Math.abs(cy(a.bbox)-cy(b.bbox))<8&&
    Math.abs(cx(a.bbox)-cx(b.bbox))-a.bbox.w/2-b.bbox.w/2<34;
   const middle=find(u.q,v.q,sameRail,topDevice(a)||topDevice(b),edge.binding,edge.kind==='ethercat');
@@ -608,7 +677,7 @@ function connect(g,edge,nodes,find){
  }
  for(const pts of paths)for(let i=1;i<pts.length;i++)stroke(g,pts[i-1],pts[i],layer,edge.id,proposed||broken);
  const reason=filtered?'Вне вида':edge.reason==='missingIfm'?'Нет IFM':edge.reason==='ambiguous'?'Выбор GW':
-  edge.reason==='invalidGateway'?'Проверь GW':open&&b?.kind==='avr'&&b.status==='missing'?'АВР не выбран':open?'Нет точки':broken?'Развести':edge.logicalOnly?'Логика АВР':unplaced?'Без места':proposed?'Проект':'Назначено';
+  edge.reason==='invalidGateway'?'Шлюз не назначен':open&&b?.kind==='avr'&&b.status==='missing'?'АВР не выбран':open?'Нет точки':broken?(edge.needsBay?'Нет свободного отсека':'Нет свободного пути'):edge.logicalOnly?'Логика АВР':unplaced?'Без места':proposed?'Проект':'Назначено';
  return {id:edge.id,port:edge.kind,kind:edge.kind,from:edge.from,to:edge.to,layer,segments:paths,
   ...(edge.bundle?{bundle:edge.bundle}:{}),...(edge.fan?{fan:edge.fan}:{}),points:paths[0]??[],qty:edge.qty??1,via:edge.via??'',jumper:!!edge.jumper,power:edge.power??null,
   ...(edge.binding?{ioCardId:edge.ioCardId}:{}),panelId:edge.panelId??a?.panelId??null,deviceId:edge.deviceId??null,gatewayId:edge.gatewayId??null,
@@ -658,9 +727,9 @@ function register(g,drawing,baseX,network){
    g.line(x+10,230,x+62,230,'SMART_CONTROL');
    label(g,x+70,230,W-82,'АВР · локальная логика, не проводка',15,'SMART_CONTROL');
   }else if(items.some(p=>p.rs485Port!=null)){
-   label(g,x+4,230,W-8,'R1 / R2 · проектные порты RS-485 шлюза',14,'SMART_RTU');
+   label(g,x+4,230,W-8,'R1 / R2 · RS-485',14,'SMART_RTU');
   }
-  for(const [j,s] of ['Сплошная · назначено в проекте','Штрих · предложение или логическая связь'].entries()){
+  for(const [j,s] of ['Сплошная · назначено в проекте','Штрих · проектная связь'].entries()){
    const y=255+j*24;
    stroke(g,[x+10,y],[x+62,y],'SMART_TEXT',null,!!j);
    label(g,x+70,y,W-82,s,15,'SMART_TEXT');
@@ -669,7 +738,7 @@ function register(g,drawing,baseX,network){
   label(g,x+4,327,W-8,'Цвет = интерфейс, не цвет жилы. Штрих = статус.',14,'SMART_MUTED');
   if(sw&&Number.isFinite(sw.portsRequired)){
    const s='Ethernet: '+sw.portsUsed+' портов · с запасом '+sw.portsRequired;
-   label(g,x+4,355,W-8,s+(sw.portCount?' · вариант '+sw.portCount:' · уточнить сеть'),14,sw.portCount?'SMART_HEAD':'SMART_WARN');
+   label(g,x+4,355,W-8,s+(sw.portCount?' · вариант '+sw.portCount:''),14,sw.portCount?'SMART_HEAD':'SMART_WARN');
   }
   const fields=[0,68,263,460,W];
   g.rect(x,head-26,W,31,'SMART_HEADER_FILL');
@@ -683,8 +752,7 @@ function register(g,drawing,baseX,network){
    g.line(x,y+row*.5,x+W,y+row*.5,'SMART_FRAME',id);
   }
   const tail=head+row*group.length+30;
-  label(g,x+3,tail,W-6,'Порты, адреса, питание и длины уточнить по РД',14,'SMART_MUTED');
-  if(drawing.mountPaths.length)label(g,x+3,tail+25,W-6,'DI/DO · штрих к модулю без назначения клемм',14,'SMART_MUTED');
+  if(drawing.mountPaths.length)label(g,x+3,tail+25,W-6,'DI / DO',14,'SMART_MUTED');
   drawing.columns.push({x,y:16,w:W,h:tail+(drawing.mountPaths.length?26:1),count:group.length});
  }
  if(colCount)g.width=Math.max(g.width,baseX+colCount*(W+xGap)+22);
@@ -719,7 +787,7 @@ function discreteRegister(g,drawing,network){
   }
   label(g,x+4,156,W-8,'Обозначения: П = панель, № = модуль после головы станции.',15,'SMART_MUTED');
   label(g,x+4,184,W-8,'Шлейф: порядок линий слева направо для DI, справа налево для DO.',14,'SMART_MUTED');
-  label(g,x+4,211,W-8,'Канал назначен в проекте, это не адрес ПЛК и не номер клеммы.',14,'SMART_MUTED');
+  label(g,x+4,211,W-8,'Назначение каналов DI / DO',14,'SMART_MUTED');
   const fields=[0,84,199,393,496,638,W];
   g.rect(x,head-25,W,30,'SMART_HEADER_FILL');
   for(const [k,s] of ['Шлейф','Аппарат','Сигнал','Станция','Модуль','Канал'].entries())
@@ -740,7 +808,6 @@ function discreteRegister(g,drawing,network){
   }
   const tail=head+row*group.length+33;
   if(group.some(p=>p.ioRef&&!p.ioCardId))label(g,x+3,tail,W-6,'* Подбор выполнен, но для модуля нет места на рейке.',14,'SMART_WARN');
-  label(g,x+3,tail+24,W-6,'Сверить питание, токи, согласование входов и блокировки.',14,'SMART_MUTED');
   drawing.discreteColumns.push({x,y:16,w:W,h:tail+24,count:group.length});
  }
  g.width=start+colCount*(W+gap)+22;
@@ -798,15 +865,22 @@ export function drawSmartNetwork(g,network,{topY=74,topHeight=128,bottom=g.heigh
  for(const e of edges)if(e.fanPoints)fixed.push({points:e.fanPoints});
  planBindings(edges,boxes,fixed);
  const find=router(bounds,boxes,edges.filter(e=>!e.bundlePoints&&!e.fanPoints&&!e.bindingPoints),fixed);
+ const physicalUplink=e=>{const a=nodes.get(e.a),b=nodes.get(e.b);return lan(e)&&a?.kind==='gateway'&&!a.logical&&topDevice(b)&&panels.get(a.panelId)?.bays};
+ const contactBoxes=(smart.contacts??[]).map(c=>c.bbox).filter(c=>valid(c)).map(c=>({l:c.x-2,r:rx(c)+2,t:c.y-2,b:by(c)+2}));
  // Lay out short backplane links first; then route individual point-to-point
  // cords, independent Modbus segments and finally the upstream links.
  // Reserve the short physical jack and rack binding before dragging a
  // transit line across them. Accepted ULP bundles are already immutable.
  const priority=e=>e.jumper?0:e.binding?1:e.kind==='rtu'?2:e.kind==='ulp'?3:4;
- for(const edge of edges.sort((a,b)=>priority(a)-priority(b))){
+ const record=edge=>{
   const p=connect(g,edge,nodes,find);(edge.binding?drawing.mountPaths:drawing.paths).push(p);
   if(p.routingFailed)drawing.warnings.push(p.fromLabel+' / '+p.toLabel+': нет свободного коридора для линии');
- }
+ };
+ const ordered=edges.sort((a,b)=>priority(a)-priority(b));
+ for(const edge of ordered)if(!physicalUplink(edge))record(edge);
+ const readyPaths=[...drawing.paths,...drawing.mountPaths].flatMap(p=>p.segments.map(points=>({points})));
+ replanGatewayRisers(ordered,nodes,panels,[...boxes,...contactBoxes],bounds,[...(smart.paths||[]),...readyPaths]);
+ for(const edge of ordered)if(physicalUplink(edge))record(edge);
  drawing.nodes=[...nodes.values()].filter(n=>!n.offView).map(n=>({id:n.id,kind:n.kind,label:n.title,
   cardId:n.card?.id??null,panelId:n.panelId,bbox:n.bbox?{...n.bbox}:null,logical:n.logical,status:n.status}));
  drawJacks(g,edges,nodes,drawing);

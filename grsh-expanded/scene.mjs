@@ -151,7 +151,7 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
   for(const [caption,position] of [['Секция 1',[opposed.span/2,180,-g.depth-120]],['Секция 2',[opposed.span/2,180,opposed.gap+g.depth+120]],['Подключение · 4М',[pos[0],2400,pos[2]]]]){
    const label=new THREE.Sprite(new THREE.SpriteMaterial({map:labelTexture(caption),depthTest:false}));label.position.set(...position);label.scale.set(720,180,1);rootModel.add(label);
   }
-  dimensions.textContent='Тест: секции напротив · проход '+opposed.gap+' мм · шинопровод от секционника · верхняя зона подключения 4М. Только 3D/PNG; DXF и спецификация — линейные.';
+  dimensions.textContent='Секции напротив · проход '+opposed.gap+' мм · шинопровод от секционника · верхняя зона подключения 4М';
  }
  const setView=type=>{
   camera.up.set(0,1,0);

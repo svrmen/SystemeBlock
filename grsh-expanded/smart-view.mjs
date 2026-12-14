@@ -1,3 +1,4 @@
+import {ctSettings,dekCtCatalog} from './dek-ct.mjs';
 import {escape as E} from './drawing.mjs';
 import {smartFacadeHtml,bindSmartFacade} from './smart-facade-view.mjs';
 import {roleLabel} from './catalog.mjs';
@@ -55,33 +56,36 @@ function devices(p,model){
  }).join('');
  const rows=model.panels.filter(c=>c.devices.length).map(c=>
   `<tr class="smart-section"><th colspan="5">${E(title(c))}</th></tr>${c.devices.map(a=>deviceRow(a,model.routing.panels.find(p=>p.id===c.id),p.settings.smartPanel,p.settings.avr,automatic)).join('')}`).join('');
- return `${automatic?'<div class="smart-actions"><strong>Максимум подтверждённых сигналов</strong><span>Назначается автоматически по выбранному оборудованию.</span></div>':`<div class="smart-actions"><strong>Добавить IFM на подходящие CCB без связи</strong>${batches}</div>`}
-  ${automatic?hint('Установленный моторный привод на отходящем CCB добавляет ТУ ВКЛ/ОТКЛ. Если привод не подходит к исполнению аппарата, ТУ остаётся проектной потребностью, без подтверждения заказа.'):maximumSignalProfile(p)?hint('Для совместимых новых модульных аппаратов ДК и СК подбираются автоматически. Отдельные позиции можно настроить в таблице.'):''}
-  <details class="note"><summary>Как устроено ТУ отходящих CCB</summary>
-   <p><b>Дискретно:</b> ПЛК → DO через подходящие промежуточные реле → совместимый привод ВКЛ/ОТКЛ. Только ОТКЛ возможно через независимый MX. Положение и срабатывание читаются по OF/SD или через BSCM. Для SPC-OFSD-01-06 входную цепь проверяем на минимальный ток контакта 100 мА при 24 В DC; не подключаем вслепую к входу IO200.</p>
-   <p><b>По Modbus:</b> ПЛК → Gate 100 → IFM/ULP → BSCM → Motor COM Box и совместимый привод. Модуль связи не заменяет привод; непроверенная пара в заказ не попадает.</p>
-   <p>${E(remotePolicyText)} Для АВР запрос направляется локальному контроллеру, не непосредственно вводному аппарату.</p>
-  </details>
-  ${hint('ТИ — измерения, ТС — состояния, ТУ — управление. Для ACB сигналы предложены по таблице. Нажмите на обозначение аппарата, чтобы изменить расцепитель.')}
-  ${p.devices.some(d=>d.smartKm||d.smartMode&&d.smartMode!=='off'||d.smartBasket||d.smartUpstream)?hint('Дискретные сигналы задают потребность в каналах. Контакты, контакторы и промежуточные реле заказываются отдельно.'):''}
+ return `${automatic?'<div class="smart-actions"><strong>Автоматический подбор сигналов</strong></div>':`<div class="smart-actions"><strong>Добавить IFM на подходящие CCB без связи</strong>${batches}</div>`}
   <div class="smart-scroll"><table class="table smart-table"><thead><tr><th>Позиция</th><th>Аппарат</th><th>${automatic?'Расчёт сигналов':'Выбор сигналов'}</th><th>Связь и оборудование</th><th>Рейка IFM</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
+function ctForm(p,m){
+ const i=ctSettings(p,m.deviceId),a=m.ct?.item,open=Boolean(i.primaryA&&!a);
+ const nums=[...new Set(dekCtCatalog.map(x=>x.primaryA))].sort((a,b)=>a-b);
+ const value=(k)=>i[k]??'';
+ const field=(k,title)=>'<label>'+title+'<input type="number" step="any" min="0.001" name="'+k+'" value="'+E(value(k))+'"></label>';
+ const state={ratio:'Задайте коэффициент ТТ',bus:'Задайте размер шины',burden:'Введите нагрузку вторичной цепи',fit:'Нет подходящего исполнения для выбранных параметров',ratioUnavailable:'Нет подходящего коэффициента',phase:'ТТ на три фазы'};
+ const title=a?a.ref+' · '+a.primaryA+'/5 А · '+a.classLabel+' · '+a.va+' В·А':state[m.ct?.selectionCode]||'Подобрать ТТ';
+ return '<details '+(open?'open':'')+'><summary>'+E(title)+'</summary><form class="smart-actions" data-ct-device="'+E(m.deviceId)+'">'+
+ '<label>ТТ, А/5 А<select name="primaryA" required><option value="">Выбрать</option>'+nums.map(x=>'<option value="'+x+'" '+(x===i.primaryA?'selected':'')+'>'+x+'/5</option>').join('')+'</select></label>'+
+ field('maxA','Рабочий ток, А')+field('barWidth','Ширина шины, мм')+field('barDepth','Толщина пакета, мм')+field('burdenVA','Нагрузка на ТТ, В·А')+
+ '<label><input type="checkbox" name="terminal" '+(i.terminal?'checked':'')+'> Клеммный ТТ</label><label><input type="checkbox" name="billingClass" '+(i.billingClass?'checked':'')+'> Только 0,5S</label>'+
+ '<button type="submit">Подобрать ТТ</button></form></details>';
+}
 function inletMeters(p,model){
  const list=model.pmPlan?.meters??model.pm?.meters??model.meters??[];
- const warnings=model.pmPlan?.warnings??model.pm?.warnings??[];
- const notice=warnings.length?`<details class="note amber"><summary>Условия применения (${warnings.length})</summary><p>${warnings.map(x=>E(x.message??x)).join('<br>')}</p></details>`:'';
 
  const asText=v=>Array.isArray(v)?v.join(', '):typeof v==='string'?v:'';
- if(!list.length)return '<div class="note"><b>Нет приборов на вводах.</b> Для умного щита прибор добавляется автоматически на каждый фактический ввод, не на секционный аппарат.</div>'+notice;
- const routeName=port=>port==='tcp'?'Modbus TCP · Ethernet':port==='rtu'?'Modbus RTU · RS‑485':'Интерфейс не подтверждён';
+ if(!list.length)return '<div class="note"><b>Нет приборов на вводах.</b></div>';
+ const routeName=port=>port==='tcp'?'Modbus TCP · Ethernet':port==='rtu'?'Modbus RTU · RS‑485':'Интерфейс не задан';
  const table=list.map(m=>`<tr><td><b>${E(m.label||'PM')}</b><small>${E(m.position??m.deviceName??'')} · секция ${E(m.section??'—')}</small></td>
  <td>${E(m.series??m.model??'SystemeMeters')}<small>${E(m.ref??'—')}</small></td><td>${routeName(m.port)}<small>${E(model.panels.find(c=>c.id===m.panelId)?.name??'Нет физической панели')}</small></td>
- <td>${E(asText(m.metrics??m.measurements??m.quantities)||'Токи и напряжения, мощность, энергия, частота, cos φ, показатели качества по паспорту')}</td>
- <td>${E(m.statusText??m.reason??'Проектный подбор: проверить ТТ, цепи напряжения, питание и адрес.')}</td></tr>`).join('');
- return `<h2>Измерения на вводах</h2><p>Один PM на каждый ввод, включая резервный. Измерения PM и телеметрия вводного автомата не заменяют друг друга.</p>
- <div class="smart-scroll"><table class="table"><thead><tr><th>Ввод</th><th>Прибор</th><th>Связь</th><th>Доступные данные</th><th>Что проверить</th></tr></thead><tbody>${table}</tbody></table></div>
- <p>Одна линия Ethernet от каждого PM до коммутатора щита. RS‑485 допускается как альтернатива. <a href="https://systeme.ru/product/PM5302" target="_blank" rel="noopener noreferrer">Карточка PM5302</a> · <a href="https://static.systeme.ru/catalog/docs/56459803.pdf" target="_blank" rel="noopener noreferrer">Карта Modbus</a>.</p>${notice}`;
+ <td>${E(asText(m.metrics??m.measurements??m.quantities)||'Токи и напряжения, мощность, энергия, частота, cos φ, показатели качества')}</td><td>${ctForm(p,m)}</td>
+ </tr>`).join('');
+ return `<h2>Измерения на вводах</h2>
+ <div class="smart-scroll"><table class="table"><thead><tr><th>Ввод</th><th>Прибор</th><th>Связь</th><th>Доступные данные</th><th>Трансформаторы тока</th></tr></thead><tbody>${table}</tbody></table></div>
+  `;
 }
 
 function matrix({panels}){
@@ -113,15 +117,15 @@ function equipment(p,model){
   <button class="primary">＋ Добавить</button></form>`;
  const list=model.extras.map(({spec,index,panel,port,qty,active})=>`<tr data-smart-extra="${index}">
   <td><select aria-label="Назначить панель" data-smart-panel>${panelOptions(model,panel?.id??'')}</select></td>
-  <td>${E(spec.name)}<small>${E(spec.ref||'Артикул уточнить')}${active?'':' · АВР отключён'}</small></td>
+  <td>${E(spec.name)}<small>${E(spec.ref||'—')}${active?'':' · АВР отключён'}</small></td>
   <td>${E(spec.signals||'—')}</td><td>${E(links[port])}</td>
   <td><input data-smart-qty aria-label="Количество" type="number" value="${qty}" min="1" max="999"></td>
   <td><button class="danger" data-smart-remove>Удалить</button></td></tr>`).join('');
  const rails=model.panels.flatMap(c=>c.rails.map(r=>`<li>${E(title(c))} · ${r.slot}М · ${r.devices.map(d=>E(d.name)).join(', ')}</li>`)).join('');
- return `${form}${hint('Добавленные позиции включаются в спецификацию при включённом режиме «Умный щит». IO200 подбирается по каналам и резерву отдельно для каждой панели; дополнительные устройства можно задать вручную. Контроллеры АВР доступны при включённом АВР.')}
+ return `${form}
   ${list?`<div class="smart-scroll"><table class="table"><thead><tr><th>Панель</th><th>Устройство</th><th>Сигналы</th><th>Связь</th><th>Кол-во</th><th></th></tr></thead><tbody>${list}</tbody></table></div>`:''}
   <h3>Отдельные DIN-рейки IFM</h3>${rails?`<ul>${rails}</ul>`:hint('Рейки появятся после выбора IFM и размещения аппаратов.')}
-  ${hint('Комплект IFM задаётся на вкладке «Сигналы» или в аксессуарах CCB. При отключении режима выбранные аксессуары остаются в аппаратах.')}`;
+  `;
 }
 
 function diagram({panels,routing}){
@@ -139,7 +143,7 @@ function diagram({panels,routing}){
    <div class="smart-nodes">${extra}${nodes||(!extra?'<small>Нет выбранных сигналов</small>':'')}</div>
    <div class="smart-ports">${channel('di')}<span class="smart-rtu">RTU · ${count('rtu')}<small>узлов; с запасом: ${plan?.rtuRequired??0}; шлюзы ${plan?.gatewaysAssigned??0} / оценка ${plan?.gatewaysRecommended??0}</small></span>${channel('do')}</div>${plan?.ioSelection?.warnings?.length?`<details class="note amber"><summary>Условия подбора I/O</summary><p>${plan.ioSelection.warnings.map(x=>E(x.message??x)).join('<br>')}</p></details>`:''}</section>`;
  }).join('');
- return `<label class="smart-toggle">Запас сверх нагрузки, % <input type="number" min="0" max="100" value="${routing.assumptions.reservePct}" id="smartReserve"></label>`+hint(E(routing.assumptions.label))+
+ return `<label class="smart-toggle">Запас сверх нагрузки, % <input type="number" min="0" max="100" value="${routing.assumptions.reservePct}" id="smartReserve"></label>`+
   `<div class="smart-scroll smart-diagram">${cards}</div>`;
 }
 
@@ -157,7 +161,7 @@ export function smartHtml(p,model,tab){
  const body=tab==='facade'?smartFacadeHtml(p,model):tab==='devices'?devices(p,model):tab==='pm'?inletMeters(p,model):tab==='equipment'?equipment(p,model):tab==='settings'?smartSettingsHTML(p,model):tab==='diagram'?smartFacadeHtml(p,model,true)+'<details class="sf-mount-report"><summary>Каналы и резерв</summary>'+diagram(model)+'</details>':matrix(model);
  const graphic=tab==='facade'||tab==='diagram';
  const summary=`<div class="smart-stats">${stats.map(([label,value])=>`<div>${label}<strong>${value}</strong></div>`).join('')}</div>`;
- const notes=warnings.length?`<details class="sf-warning"><summary>Проверить: ${warnings.length}</summary><p>${warnings.map(E).join('<br>')}</p></details>`:'';
+ const notes=warnings.length?`<details class="sf-warning"><summary>Комплектность: ${warnings.length}</summary><p>${warnings.map(E).join('<br>')}</p></details>`:'';
  return `<div class="content smart-content${graphic?' smart-drawing-content':''}">${graphic?body+measurementBanner+`<details class="sf-mount-report"><summary>Сводка${warnings.length?' · замечаний: '+warnings.length:''}</summary>${summary}${notes}</details>`:summary+notes+measurementBanner+body}</div>`;
 }
 
@@ -210,6 +214,14 @@ export function renderSmart(surface,toolbar,p,placement,tab,{change,download,dev
     else item.qty=Number(el.value);
    });
   }
+ };
+ content.onsubmit=e=>{
+  const f=e.target.closest('form[data-ct-device]');
+  if(!f)return;
+  e.preventDefault();
+  const raw=new FormData(f),cfg={terminal:raw.has('terminal'),billingClass:raw.has('billingClass')};
+  for(const key of ['primaryA','maxA','barWidth','barDepth','burdenVA']){const v=Number(raw.get(key));if(Number.isFinite(v)&&v>0)cfg[key]=v;}
+  change(project=>{if(!project.devices.some(d=>d.id===f.dataset.ctDevice&&d.role==='incoming'))return;project.pmCt={...project.pmCt,[f.dataset.ctDevice]:cfg};});
  };
  const form=content.querySelector('#smartExtraForm');
  if(form){

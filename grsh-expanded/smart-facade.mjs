@@ -170,7 +170,6 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
  const index=contexts[0].panel.index+1,last=contexts.at(-1).panel.index+1;
  txt(LEFT,23,span,join(['УМНЫЙ ЩИТ',index===last?'ПАНЕЛЬ '+index:'ПАНЕЛИ '+index+'–'+last,
   p.name||'НКУ'],'   /   '),Math.min(32,span/26),'SMART_HEAD');
- txt(LEFT,60,span,'Условные связи над фасадом · места установки уточнить',Math.min(19,span/34),'SMART_MUTED');
  const ifmByDevice=new Map();
  for(const host of schedule.panels)for(const rail of host.rails??[]){
   rail.devices.forEach((d,i)=>ifmByDevice.set(d.id,{host:host.name,panelId:host.id,
@@ -213,7 +212,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
   const outer=(w,n)=>n?Math.min(155,24+5.5*(n-1),Math.max(31,w-85)):0;
   const clearance={di:outer(spaces[0][0],plan.di),do:outer(spaces.at(-1)[0],plan.do)};
   const panelBox={x,y:TOP,w:width,h:solids.height};
-  const info={id,panelId:id,index:panel.index,section:c.section,name:panel.name,bbox:panelBox,mainX:main,
+  const info={id,panelId:id,bays:[],index:panel.index,section:c.section,name:panel.name,bbox:panelBox,mainX:main,
    mainWidth:c.width,counts:planCounts,ioStations:stationCount,ioSpecified:plan.ioStations,stationPlaced,gateways:gateways.map(o=>({...o})),
    warnings:plan.warnings.slice(),rackCount:panel.rails?.length??0};
   g.objectLabels.set(id,panel.name);
@@ -225,7 +224,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
   if(autoAvr)topItems.push({avr:autoAvr});
   const trackTop=TOP-31;
   if(!topItems.length){
-   const note=mounted.length?'Шлюз на DIN · см. рейку':plan.rtu?'См. проектную сеть RTU':stationCount?'IO200 · дискретные сигналы по EtherCAT':'Нет назначенных шлюзов и приборов';
+   const note=mounted.length?'Шлюз на DIN-рейке':plan.rtu?'Modbus RTU':stationCount?'IO200 · дискретные сигналы по EtherCAT':'Нет назначенных шлюзов и приборов';
    txt(x+22,TOP-92,width-44,note,19,plan.rtu?'SMART_WARN':'SMART_MUTED',id);
   }
   let rtuSeq=0;
@@ -240,8 +239,8 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
      {name:n.label,ref:n.ref,physical:false,provisional:true,status:n.status,port:n.interface,commandsEnabled:false});
     rect(cell,'SMART_TCP_FILL',key);
     txt(cell.x+4,cell.y+17,w-8,'АВР · '+n.ref,17,'SMART_HEAD',key);
-    txt(cell.x+4,cell.y+41,w-8,n.interface==='tcp'?'Modbus TCP · проект':'Интерфейс проверить',14,'SMART_TCP',key);
-    txt(cell.x+4,cell.y+60,w-8,'Локальная логика · не монтаж',12,'SMART_MUTED',key);
+    txt(cell.x+4,cell.y+41,w-8,n.interface==='tcp'?'Modbus TCP':'Интерфейс не задан',14,'SMART_TCP',key);
+    txt(cell.x+4,cell.y+60,w-8,'Локальный АВР',12,'SMART_MUTED',key);
     continue;
    }
    const {gw,e}=item;
@@ -257,14 +256,14 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
    txt(cell.x+4,cell.y+17,w-8,join([label,badge.qty>1?'× '+badge.qty:'']),17,boxLayer,key);
    if(gw){
     txt(cell.x+4,cell.y+42,w-8,'SystemeGate 100 · 1 RJ45',14,'SMART_TEXT',key);
-    txt(cell.x+4,cell.y+60,w-8,gw.invalid?'Проверить шлюз':(smart.network?smart.network.nodes.filter(n=>n.kind==='gateway'&&n.panelId===c.id&&n.gatewayId===gw.id).reduce((n,x)=>n+(x.rtuCount??0),0):gw.nodes)+' RTU · порты уточнить',12,gw.invalid?'SMART_WARN':'SMART_MUTED',key);
+    txt(cell.x+4,cell.y+60,w-8,gw.invalid?'Шлюз не назначен':(smart.network?smart.network.nodes.filter(n=>n.kind==='gateway'&&n.panelId===c.id&&n.gatewayId===gw.id).reduce((n,x)=>n+(x.rtuCount??0),0):gw.nodes)+' RTU',12,gw.invalid?'SMART_WARN':'SMART_MUTED',key);
     terminal.set(gw.id,{x:cell.x+w/2,y:cell.y+h});
     const tx=cell.x+w*.18;
     path(ctx,key,'tcp',[[tx,cell.y],[tx,cell.y-17]],{open:true,status:'uplink'});
     txt(tx+4,cell.y-14,w*.78,'Ethernet / Modbus TCP',11,'SMART_TCP',key);
    }else{
     txt(cell.x+4,cell.y+41,w-8,join([e.spec.signals,links[e.port]]),14,boxLayer,key);
-    txt(cell.x+4,cell.y+60,w-8,r?status(ctx,r):'Место уточнить',13,r&&!pathOk(r)?'SMART_WARN':'SMART_MUTED',key);
+    txt(cell.x+4,cell.y+60,w-8,r?status(ctx,r):'Не размещён',13,r&&!pathOk(r)?'SMART_WARN':'SMART_MUTED',key);
     if(r&&pathOk(r)&&terminal.has(r.gatewayId)){
      const gwAt=terminal.get(r.gatewayId),yy=cell.y+h+9;
      path(ctx,key,'rtu',[[cell.x+w/2,cell.y+h],[cell.x+w/2,yy],[gwAt.x,yy],[gwAt.x,gwAt.y]],{target:r.gatewayId,qty:r.qty,status:r.status});
@@ -276,6 +275,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
   let frameX=x;
   for(const [w,part] of frameParts(c)){
    if(!w)continue;
+   if(part!=='main')info.bays.push({kind:part,x:frameX,w,y:TOP,h:solids.frameHeight,panelId:id});
    const near=frameX+13,far=frameX+w-13;
    rect({x:frameX+3,y:TOP+5,w:w-6,h:91},'SMART_HEADER_FILL',id);
    rect({x:near,y:TOP+103,w:w-26,h:solids.frameHeight-108},'SMART_FRAME',id);
@@ -610,7 +610,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
   }
   const cross=plan.routes.filter(r=>r.status==='crossPanel'),missing=plan.routes.some(r=>r.status==='missingIfm');
   const issue=overlaps.size?'Проверьте наложение аппаратов':
-   cross.length?'Межпанельная трасса к IFM — уточнить: '+[...new Set(cross.map(r=>r.ifmPanelName||r.ifmPanelId))].join(', '):
+   cross.length?'Межпанельная связь IFM: '+[...new Set(cross.map(r=>r.ifmPanelName||r.ifmPanelId))].join(', '):
    missing?'Нет места для IFM · привязка невозможна':
    plan.routes.some(r=>!pathOk(r))?'Проверить привязку к шлюзу':
    plan.gateways.some(g=>g.invalid)?'Проверить данные шлюза':
@@ -621,8 +621,8 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
   const noteL=(!ctx.kmRows&&channels.di.length>5)||info.diBinding?.count?interfaces[0]+ioW+6:x+64;
   const noteR=(!ctx.kmRows&&channels.do.length>5)||info.doBinding?.count?interfaces[2]-6:right-64;
   txt(noteL,BOTTOM+23,noteR-noteL,issue||join(['Панель '+(panel.index+1),width+' × '+solids.height+' мм','RTU: '+plan.rtu]),17,issue?'SMART_WARN':'SMART_HEAD',id);
-  txt(noteL,BOTTOM+57,noteR-noteL,km.length?'Отдельные КМ · установка уточняется':
-   plan.di||plan.do?'Функции ввода-вывода · не монтаж':'Шлюзы: '+plan.gatewaysAssigned+' · RTU: '+plan.rtu,
+  txt(noteL,BOTTOM+57,noteR-noteL,km.length?'Отдельные КМ':
+   plan.di||plan.do?'Дискретные входы и выходы':'Шлюзы: '+plan.gatewaysAssigned+' · RTU: '+plan.rtu,
    15,'SMART_MUTED',id);
   if(plan.di||plan.do||stationCount){
    for(const [i,key] of ['di','io','do'].entries()){
@@ -640,7 +640,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
      txt(cell.x+3,cell.y+20,ioW-6,stationCount?'IO200 × '+stationCount+(estimated?' · авто':''):'Нет станции',15,stationCount?'SMART_TCP':'SMART_WARN',id);
      txt(cell.x+3,cell.y+46,ioW-6,stationCount?'EtherCAT':'Потребность',15,stationCount?'SMART_ECAT':'SMART_MUTED',id);
      const unplaced=withNetwork&&stationPlaced<stationCount;
-     const note=unplaced?'Нет места: '+(stationCount-stationPlaced)+' из '+stationCount:stationCount&&plan.ioSelection?'Каналы · проект':'Без назначения';
+     const note=unplaced?'Нет места: '+(stationCount-stationPlaced)+' из '+stationCount:stationCount&&plan.ioSelection?'Каналы':'Без назначения';
      txt(cell.x+3,cell.y+70,ioW-6,note,12,unplaced?'SMART_WARN':'SMART_MUTED',id);
      if(stationCount)path(ctx,keyIO,'ethercat',[[cell.x+ioW/2,cell.y+88],[cell.x+ioW/2,cell.y+114]],{status:'unassigned',open:true});
     }else{
@@ -670,9 +670,9 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
   else line(x+6,y,x+47,y,ports[port]);
   txt(x+50,y,fw-59,name,14,ports[port]||'SMART_DO');
  }
- txt(lx,END+111,legendW,'Пунктир: проектное предложение; обрывок: нет назначения; каналы и трассы уточнить',Math.min(16,legendW/42),'SMART_MUTED');
- txt(lx,END+141,legendW,pending.length&&whole?'Есть позиции без панели: см. ведомость сигналов':
-  'Габариты в мм · рейки автоматики предварительные; трассы уточнить',Math.min(16,legendW/44),
+ txt(lx,END+111,legendW,'Штриховая: проектная связь · открытый конец: связь не назначена',Math.min(16,legendW/42),'SMART_MUTED');
+ txt(lx,END+141,legendW,pending.length&&whole?'Есть позиции без панели':
+  'Габариты в мм',Math.min(16,legendW/44),
   pending.length&&whole?'SMART_WARN':'SMART_MUTED');
  if(smart.network)drawSmartNetwork(g,smart.network,{top:74,topY:74,topHeight:128,bottom:IO_TOP+170});
  return g;

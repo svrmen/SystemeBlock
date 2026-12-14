@@ -423,22 +423,12 @@ const csvCell=v=>{
 };
 export function thermalCsv(project){
  const m=thermalModel(project),t=m.settings;
- const csv=[['Вид','Секция','Панель','ID','Позиция','Артикул','In, А','Pном, Вт','R полюса, мОм','L, мм','S, мм²','R пути или стыка, мкОм','Стыков на путь','L1, А','L2, А','L3, А','N, А','Потери, Вт','Ток / основание','Источник','Проверить','T меди, °C','kAC','R по умолчанию, мкОм','Загрузка, %','P по каталогу, Вт','P по таблице, Вт','Строка R']];
+ const csv=[['Вид','Секция','Колонна','Позиция','Артикул','In, А','Pном, Вт','R полюса, мОм','L, мм','S, мм²','R, мкОм','Стыков','L1, А','L2, А','L3, А','N, А','Учтённые потери, Вт','Не заполнено','T меди, °C','kAC','Загрузка, %']];
  const kinds={device:'Аппарат',copper:'Проводник',joint:'Соединение',aux:'Доп. потери'};
- for(const r of m.rows){
-  csv.push([kinds[r.group],r.section,m.panels.find(c=>c.id===r.panelId)?.n??'Не размещено',r.id,r.name,r.ref,r.rated,r.ratedW,r.rMohm,
-   r.lengthMm,r.areaMm2,r.rMicro,r.count,...(r.amps??[null,null,null,null]),r.w,r.basis,r.source,r.flags.join(' · '),
-   t.temperature,t.kAC,t.jointUOhm,t.loadPct,r.catalogW,r.bookW,r.rSource]);
- }
- for(const r of [...m.panels,m.total])csv.push([r===m.total?'Итого по щиту':'Итого по панели',r.section,r.n,r.id,
-  (t.mode==='peak'?'Независимые нагрузки':t.mode==='custom'?'Заданные нагрузки':'С учётом ввода')+' · '+(r.complete?'Сценарий':'Неполный расчёт'),...Array(12).fill(null),r.knownW,'Известные слагаемые','Не проверка превышения температуры',
-  [r.missing+' без данных',...(r===m.total?m.issues:[])].join(' · '),t.temperature,t.kAC,t.jointUOhm,t.loadPct,null,null,null]);
- for(const key of ['peak','balanced']){
-  csv.push(['Сравнение',null,null,key,key==='peak'?'Независимые нагрузки':'Пропорционально в пределах ввода',
-   ...Array(12).fill(null),m.comparison[key+'W'],'Учтённые слагаемые, не суммировать сценарии',
-   m.comparison[key+'Complete']?'Сценарий':'Неполный расчёт',
-   'Ручных токов отходящих: '+(key==='peak'?0:m.comparison.manual)+' · Секции с неодновременными максимумами: '+(m.comparison.limited.join(', ')||'—'),
-   t.temperature,t.kAC,t.jointUOhm,key==='peak'?100:t.requestedPct,null,null,null]);
- }
+ for(const r of m.rows)csv.push([r.kind==='meter'?'Измерительный прибор':kinds[r.group],r.section,m.panels.find(c=>c.id===r.panelId)?.n??null,r.name,r.ref,r.rated,r.ratedW,r.rMohm,r.lengthMm,r.areaMm2,r.rMicro,r.count,...(r.amps??[null,null,null,null]),r.w,r.w===null?1:null,t.temperature,t.kAC,t.loadPct]);
+ const total=(type,sec,panel,label,w,missing,load)=>[type,sec,panel,label,...Array(12).fill(null),w,missing,t.temperature,t.kAC,load];
+ const scenario=t.mode==='peak'?'Отходящие 100%':t.mode==='custom'?'Заданные токи':'В пределах ввода';
+ for(const r of [...m.panels,m.total])csv.push(total(r===m.total?'Итого по щиту':'Итого по колонне',r.section,r.n,scenario,r.knownW,r.missing,t.loadPct));
+ for(const key of ['peak','balanced'])csv.push(total('Расчётный режим',null,null,key==='peak'?'Отходящие 100%':'В пределах ввода',m.comparison[key+'W'],null,key==='peak'?100:t.requestedPct));
  return '\uFEFF'+csv.map(row=>row.map(csvCell).join(';')).join('\r\n')+'\r\n';
 }

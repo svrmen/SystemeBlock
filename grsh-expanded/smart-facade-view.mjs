@@ -16,8 +16,8 @@ const channels=[
  ['rf','Zigbee','#5c7994','Беспроводная связь, не кабель'],
  ['avr','Запрос АСУ','#86365a','Запрос к локальному АВР, не прямая команда аппарату'],
  ['control','Локальный АВР','#555b64','Локальные цепи АВР'],
- ['mount','Авторасстановка','#087982','Предварительные DIN-рейки и их оборудование'],
- ['review','Уточнить','#aa5918','Связь или монтаж не подтверждены']
+ ['mount','Авторасстановка','#087982','DIN-рейки и оборудование'],
+ ['review','Комплектность','#aa5918','Неполные назначения']
 ];
 const map={AVR:'avr',CONTROL:'control',RF:'rf',ULP:'ulp',TI:'measure',MEASURE:'measure',TS:'states',DI:'states',TU:'commands',DO:'commands',RTU:'rtu',TCP:'tcp',ETHERNET:'tcp',ETHERCAT:'ethercat',ECAT:'ethercat',WARN:'review',PENDING:'review',REVIEW:'review'};
 const cat=layer=>String(layer).startsWith('SMART_MOUNT')?'mount':map[String(layer).toUpperCase().replace(/_FILL$/,'').split('_').at(-1)]||'base';
@@ -27,7 +27,7 @@ export const resetSmartCameras=()=>{opts.cameras.clear();opts.scope='';opts.id=n
 const str=x=>String(x??'');
 const pv=(x,fallback=0)=>Number.isFinite(x)?x:fallback;
 const position=p=>[p?.name,p?.section?'секция '+p.section:''].filter(Boolean).join(' · ');
-const sourceName={explicit:'Шлюз назначен вручную, порт уточнить',local:'Единственный местный шлюз, порт уточнить',crossPanel:'IFM в другой панели: подтвердить трассу',missingIfm:'Нет места для IFM: трасса не назначена',invalid:'Назначение недействительно',ambiguous:'Выбрать один из шлюзов',missing:'Шлюз не назначен',unassigned:'Аппарат не размещён'};
+const sourceName={explicit:'Шлюз назначен · порт не задан',local:'Местный шлюз · порт не задан',crossPanel:'IFM в другой панели',missingIfm:'Нет места для IFM: трасса не назначена',invalid:'Назначение недействительно',ambiguous:'Выбрать один из шлюзов',missing:'Шлюз не назначен',unassigned:'Аппарат не размещён'};
 const channelHTML=()=>channels.map(([id,text,c,hint])=>`<button type="button" class="sf-key" data-sf-channel="${id}" title="${E(hint)}" aria-pressed="${!opts.hidden.has(id)}"><i style="--key:${c}"></i>${E(text)}</button>`).join('');
 
 export function smartFacadeHtml(p,model,structure=false){
@@ -37,7 +37,7 @@ export function smartFacadeHtml(p,model,structure=false){
  return `<section class="sf-root" aria-label="Фасад автоматики"><div class="sf-hero"><div><div class="sf-kicker">НКУ / ВТОРИЧНЫЕ ЦЕПИ</div><h2>${structure?'Структурная схема':'Компоновка автоматики'}</h2><p>${structure?'Верхний уровень, связь и аппараты на одной схеме. Панели идут в порядке компоновки.':'Внутренний вид щита с аппаратами и связями. Нажми на аппарат, контакт или линию DI/DO: подсветятся его связи и модуль.'}</p></div><div class="sf-header-count"><span>ФИЗИЧЕСКИЕ ПАНЕЛИ</span><strong>${cabinets.length}</strong></div></div>
  <div class="sf-control"><label ${structure?'hidden':''}>Панель <select data-sf-scope><option value="">Весь ряд</option>${cabinets.map(q=>`<option value="${E(q.id)}"${q.id===opts.scope?' selected':''}>${E(position(q))}</option>`).join('')}</select></label><label class="sf-optional"><input type="checkbox" data-sf-hmi ${p.settings.smartHmi===true?'checked':''}> Экран оператора</label><div class="sf-zoom" aria-label="Масштаб"><button type="button" data-sf-zoom="-25" aria-label="Уменьшить">−</button><button type="button" data-sf-zoom="0" title="Сбросить масштаб">100%</button><button type="button" data-sf-zoom="25" aria-label="Увеличить">+</button><button type="button" data-sf-fit title="Вписать фасад в окно">Вписать</button><button type="button" data-sf-width title="Фасад на всю ширину холста">По ширине</button><button type="button" data-sf-clear title="Снять выделение сигналов">Все линии</button><button type="button" data-sf-expand aria-pressed="false">Развернуть</button></div></div>
  <div class="sf-legend" aria-label="Цвета протоколов и фильтры">${channelHTML()}</div>
- <div class="sf-wire-key" aria-label="Статус линий"><span><i></i>Назначено в проекте</span><span><i class="dashed"></i>Предварительно / проверить</span><span><i class="open"></i>Связь не назначена</span><span class="sf-no-junction">Пересечение без точки — не соединение</span></div>
+ <div class="sf-wire-key" aria-label="Статус линий"><span><i></i>Назначено в проекте</span><span><i class="dashed"></i>Проектная связь</span><span><i class="open"></i>Связь не назначена</span><span class="sf-no-junction">Пересечение без точки — не соединение</span></div>
  <div class="sf-body"><div class="sf-canvas" tabindex="0" aria-label="Чертёж. Колесо — масштаб, зажатое колесо — перемещение"><div class="sf-paper zoom-drawing"></div></div><aside class="sf-detail" aria-live="polite"></aside></div>
  <details class="sf-mount-report" ${structure?'hidden':''}><summary>Авторасстановка оборудования</summary><div data-sf-mount-report></div></details><details class="sf-mount-report"><summary>Проверка сети</summary><div data-sf-net-report></div></details><div class="sf-footer">Колесо — масштаб к курсору · Зажатое колесо — перемещение. Цвет обозначает тип связи, не изоляцию провода. Схема функциональная, не монтажная.</div></section>`;
 }
@@ -125,7 +125,7 @@ function details(p,m,id,scope,scene){
  const a=panel?.devices.find(x=>x.d.id===id)??panel?.devices.find(x=>x.rows.length)??panel?.devices[0];
  const cap=m.routing?.panels.find(x=>x.id===panel?.id);const badge=a?.rows?.flatMap(r=>str(r.signals).match(/ТИ|ТС|ТУ/g)||[])??[];
  const route=cap?.routes.find(x=>x.deviceId===a?.d.id);
- const live=scene?.smart?.network?.byDevice?.[a?.d.id];const liveText=live?.gatewayLabel?[live.gatewayLabel,live.gatewayRef,live.status==='estimate'?'проектный':'выбран в проекте',live.crossPanel?'межпанельная линия':'',[1,2].includes(live.port)?'P'+live.port+' (проектный), адрес уточнить':'порт и адрес уточнить'].filter(Boolean).join(' · '):'';
+ const live=scene?.smart?.network?.byDevice?.[a?.d.id];const liveText=live?.gatewayLabel?[live.gatewayLabel,live.gatewayRef,live.status==='estimate'?'проектный':'выбран в проекте',live.crossPanel?'межпанельная линия':'',[1,2].includes(live.port)?'P'+live.port+'':'Порт не задан'].filter(Boolean).join(' · '):'';
  const sig=map;const keys=[...new Set(badge)];
  const chip=k=>`<span class="sf-chip sf-chip-${({ТИ:sig.TI,ТС:sig.TS,ТУ:sig.TU})[k]}">${k}</span>`;
  const counts=cap?`<div class="sf-counts"><div><span>DI</span><strong>${cap.di}</strong><small>с запасом ${cap.diRequired}</small></div><div><span>DO</span><strong>${cap.do}</strong><small>с запасом ${cap.doRequired}</small></div><div><span>RTU</span><strong>${cap.rtu}</strong><small>с запасом ${cap.rtuRequired}</small></div></div>`:'';
@@ -157,7 +157,7 @@ function details(p,m,id,scope,scene){
  const meter=(scene?.smart?.cards??[]).find(c=>c.kind==='pm'&&c.sourceDeviceId===a?.d.id);
  const remote=a?.remote;
  const control=remote?.projectedOnly?'<p class="sf-route"><b>ТУ · только резерв</b><br>'+E(remote.reasons.join(' '))+'</p>':
-  remote?.automated?'<div class="sf-signal"><b>Автоматическое ТУ · 2 DO</b><small>'+E([remote.motor?.ref,'ВКЛ и ОТКЛ через реле','Проверить блокировки и обратную связь'].filter(Boolean).join(' · '))+'</small></div>':'';
+  remote?.automated?'<div class="sf-signal"><b>Автоматическое ТУ · 2 DO</b><small>'+E([remote.motor?.ref,'ВКЛ и ОТКЛ через реле',''].filter(Boolean).join(' · '))+'</small></div>':'';
  const entries=(meter?jump(meter.id,'Измерения · '+meter.name):'')+control+(a?.rows.map(r=>`<div class="sf-signal"><b>${E(r.contactKey?r.name:r.signals||r.name)} <span>${E(links[r.port]??r.port)}</span></b><small>${E(r.via||r.name)}${r.ifmPanelName?' · '+E(r.ifmPanelName):''}</small>${address(r)}</div>`).join('')??'');
  return `<div class="sf-detail-top"><span class="sf-kicker">В КОМПОНОВКЕ</span><h3>${E(position(panel))}</h3>${counts}</div>
  <div class="sf-detail-device">${a?`<div class="sf-apparatus"><div><span>АППАРАТ</span><strong>${E(a.d.name)}</strong><small>${E([a.d.frame,a.d.rating?a.d.rating+' А':'',a.d.trip].filter(Boolean).join(' · '))}</small></div><div class="sf-badges">${keys.map(chip).join('')}</div></div>${entries||'<p class="sf-note">У этого аппарата сигналы пока не заданы.</p>'}${route?`<p class="sf-route">${E(liveText||sourceName[route.status]||route.status)}${!liveText&&route.gatewayRef?' · '+E(route.gatewayRef):''}</p>`:''}<button type="button" class="sf-edit" data-sf-edit="${E(a.d.id)}">Настроить аппарат</button>`:'<p class="sf-note">В панели нет силовых аппаратов. Состав станции и отдельные КМ показаны на фасаде.</p>'}</div>`;

@@ -1,3 +1,4 @@
+import {ctSettings,selectDekCt} from './dek-ct.mjs';
 // Independent panel metering. Pure projection: never save a meter as an extra,
 // never promote the incoming breaker's telemetry or auxiliaries to a meter.
 export const pmSources=Object.freeze({
@@ -22,11 +23,14 @@ export const pm5302=Object.freeze({
 });
 const validId=id=>typeof id==='string'&&id.trim()===id&&id.length>0;
 const increment=(m,k)=>m.set(k,(m.get(k)||0)+1);
-function transformers(d){
+function transformers(project,d){
  // Design basis: one CT per phase. A four-pole breaker is not a request
  // for a fourth neutral CT. Do not equate breaker In and CT primary rating.
  const qty=[3,4].includes(d.poles)?3:[1,2].includes(d.poles)?1:null;
- return {qty,secondaryA:5,primaryA:null,accuracyClass:null,ref:null,ratio:null,
+ const input=ctSettings(project,d.id);
+ const selection=qty===3?selectDekCt(input):{item:null,code:'phase'};
+ const a=selection.item;
+ return {qty,secondaryA:5,primaryA:a?.primaryA??null,accuracyClass:a?.classLabel??null,ref:a?.ref??null,ratio:a?a.primaryA+'/5':null,item:a,selectionCode:selection.code,input,
   phaseCount:qty,neutralQty:0,orderConfirmed:false,
   meterBurdenVA:pm5302.currentBurdenVA,
   check:'Проверить первичный ток по рабочей нагрузке, класс точности, окно под шины, стойкость при КЗ и нагрузку вторичной цепи (прибор ≤0,15 ВА при 5 А плюс провода и зажимы).'};
@@ -39,7 +43,7 @@ function equipment(m){
  const rows=[{...base,positionId:m.id,ref:m.ref,name,summaryName:name,qty:1,
   key:JSON.stringify(['article',m.ref,'шт']),
   source:'Проект: проверить питание 24 В DC (≤4 Вт), цепи измерения и место в двери 96×96 мм. '+pmSources.product}];
- if(m.ct.qty){
+ if(m.ct.qty&&!m.ct.item){
   const ctName='Трансформатор тока для PM5302 · вторичный ток 5 А'+(m.rating?' · ввод '+m.rating+' А':'');
   rows.push({...base,positionId:m.id+'-ct',ref:'',name:ctName,summaryName:ctName,qty:m.ct.qty,
    key:JSON.stringify(['pmCT',m.rating,m.ct.secondaryA,m.ct.accuracyClass,m.ct.phaseCount]),
@@ -73,7 +77,7 @@ export function pmPlan(project){
    warnings.push(label+' · '+position+': '+reason+'. PM и ТТ не включены до размещения.');
    continue;
   }
-  const ct=transformers(d);
+  const ct=transformers(project,d);
   const meter={...pm5302,id:'pm-'+d.id,deviceId:d.id,panelId:d.columnId,section:d.section,
    label,name:label+' · '+pm5302.ref,position,ct,rating:Number.isFinite(d.rating)&&d.rating>0?d.rating:null,
    poles:d.poles,statusText:(ct.qty?ct.qty+' ТТ, вторичный ток 5 А. ':'Число ТТ не установлено. ')+

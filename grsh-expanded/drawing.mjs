@@ -194,7 +194,7 @@ export function schematic(p){
  }else if(p.settings.avr&&p.settings.scheme==='two-one'&&avrInputs.length===2){
   avrBadge(g,p,(avrInputs[0].x+avrInputs[1].x)/2,avrInputs);
  }
- g.text(45,668,`Главные шины: Cu-ETP ${busLabel(mainBus(p))} / фазу`,11);g.text(45,693,'Нажмите на шину нужной секции, чтобы добавить отходящий аппарат.',10,'MUTED');return g;
+ g.text(45,668,`Главные шины: Cu-ETP ${busLabel(mainBus(p))} / фазу`,11);return g;
 }
 export function elevation(p,mode='front') {
  return cabinetProjection(p,buildCabinetView(p),mode,drawing);
