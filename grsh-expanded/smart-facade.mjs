@@ -1,3 +1,4 @@
+import {paintSmartMotors} from './motor-plate-view.mjs';
 // Millimetres, top-down. Same physical solids as elevation(project, 'internal').
 // A signal badge describes a function. Its colour must never select a transport.
 import {buildCabinetView,clone,columnLabel,normalizeColumns} from './core.mjs';
@@ -604,7 +605,8 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
     wired.length?'ТУ дискретное':card.di?'ТС дискретная':a.reason||'';
    label(.907,target,font*.81,unresolved?'SMART_WARN':mod?'SMART_RTU':wired.length?'SMART_DO':'SMART_MUTED');
   }
-  if(!entries.length&&!sg.length){
+  const hasMotorPlate=paintSmartMotors(g,p,c,main,TOP);
+  if(!entries.length&&!sg.length&&!hasMotorPlate){
    txt(main+60,TOP+1100,c.width-120,'Нет установленных аппаратов',24,'SMART_MUTED',id);
    if(km.length||topItems.length)txt(main+60,TOP+1152,c.width-120,'Доп. оборудование показано вне монтажного контура',16,'SMART_MUTED',id);
   }

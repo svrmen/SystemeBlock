@@ -1,3 +1,5 @@
+import {withMotorSolids} from './motor-plate-view.mjs';
+import {motorOwner,motorProducts,motorIssues,restoreMotorColumns,assertMotorChains} from './motor-chain.mjs';
 import {ccbConnectionSolids,ccbPhaseOffset,horizontalCcbPad} from './ccb-connections.mjs';
 import {ccbInputGroup,ccbGroupPose,ccbGroupRoutes,ccbEdgeLevels,ccbEdgeArrangement,
  sharedInputGroup,canShareCcb,isSmallSharedCcb} from './ccb-inputs.mjs';
@@ -51,7 +53,7 @@ export function planRisers(p){
  const group=ccbInputGroup(p);
  const compact=hasCompactCcbInputLayout(p,group);
  const first=new Map(p.columns.map(c=>[c.id,columnDevices(p,c)[0]]));
- const distribution=new Set(p.columns.filter(c=>c.role==='feeder'&&!directAcbFeeder(p,c)).map(c=>c.id));
+ const distribution=new Set(p.columns.filter(c=>c.role==='feeder'&&!motorOwner(p,c)&&!directAcbFeeder(p,c)).map(c=>c.id));
  const mixed=new Map();
  for(const c of p.columns){
   if(c.role!=='feeder'||!c.mixedAcb1)continue;
@@ -306,8 +308,11 @@ export function setScheme(p,scheme){
   else if(sections(p).length===2&&d.previousSection===2){d.section=2;delete d.previousSection;}
  }
  const active=new Map(p.devices.map(d=>[d.id,d]));
+ let movedMotor=false;
+ for(const c of p.columns){const owner=motorOwner(p,c);if(owner&&c.section!==owner.section){c.section=owner.section;movedMotor=true;}}
  for(const c of p.columns){c.devices=c.devices.filter(id=>active.has(id));if(c.devices.length)c.section=active.get(c.devices[0]).section;}
  p.columns=p.columns.filter(c=>c.role==='feeder'||c.devices.length);
+ if(movedMotor)arrangeIncomerColumns(p);
  for(const d of p.devices)if(!p.columns.some(c=>c.id===d.columnId&&c.devices.includes(d.id)))d.columnId=null;
  if(p.columns.length&&sharedInputGroup(p,mainBus(p))&&p.devices.some(d=>d.role==='incoming'&&!d.columnId))
   return autoLayout(p);
@@ -316,7 +321,7 @@ export function setScheme(p,scheme){
 export function mainBus(p){return selectBus(p.settings.mainCurrent,p.settings,'main',p.settings.mainPackage);}
 export function normalizeColumns(p){let x=0;for(const c of p.columns){c.x=x;x+=columnWidth(c);}return x;}
 export function newColumn(p,role='feeder',section=1,width=700){return {id:'C'+p.next++,role,section,width,busLeft:role==='feeder'?200:0,busRight:role==='tie'?200:0,cableLeft:0,cable:role==='feeder'&&p.settings.service==='front'?400:0,devices:[],x:0,manualCurrent:null};}
-export function columnLabel(p,c){if(c.sharedIncomers)return p.settings.avr?'Вводы 1 и 2 · АВР':'Вводы 1 и 2';if(c.role==='incoming')return `Ввод ${p.columns.filter(x=>x.role==='incoming').indexOf(c)+1}`;if(c.role==='tie')return 'Секционная колонна';const n=p.columns.filter(x=>x.role==='feeder'&&x.section===c.section).indexOf(c)+1;return `Секция ${c.section} · отходящая ${n}`;}
+export function columnLabel(p,c){const owner=motorOwner(p,c);if(owner)return 'Пуск двигателя · '+owner.name;if(c.sharedIncomers)return p.settings.avr?'Вводы 1 и 2 · АВР':'Вводы 1 и 2';if(c.role==='incoming')return `Ввод ${p.columns.filter(x=>x.role==='incoming').indexOf(c)+1}`;if(c.role==='tie')return 'Секционная колонна';const n=p.columns.filter(x=>x.role==='feeder'&&x.section===c.section).indexOf(c)+1;return `Секция ${c.section} · отходящая ${n}`;}
 export function columnDevices(p,c){return c.devices.map(id=>p.devices.find(d=>d.id===id)).filter(Boolean);}
 export function columnDemand(p,c){if(c.sharedIncomers||c.integratedIncomer)return Number(p.settings.mainCurrent);const total=columnDevices(p,c).reduce((s,d)=>s+Number(d.rating),0);return c.role==='feeder'&&!directAcbFeeder(p,c)?Math.min(total,Number(p.settings.mainCurrent),2500):c.manualCurrent??total;}
 export function verticalBus(p,c){return selectBus(columnDemand(p,c),p.settings,'vertical');}
@@ -355,6 +360,7 @@ function acceptsDevice(c,d,others){
  return c.section===d.section||d.role==='tie';
 }
 export function fits(p,c,d){
+ if(motorOwner(p,c))return false;
  const others=columnDevices(p,c).filter(x=>x.id!==d.id);
  if(!acceptsDevice(c,d,others))return false;
  const all=[...others,d],{position,spaced}=pack(p,all);
@@ -416,7 +422,15 @@ export function configureColumn(p,column){
   columns.splice(next<0?columns.length:next,0,column);
  }
  replaceColumns(p,columns);
- if(index<0)p.next++;
+ if(index<0){
+  p.next++;
+  // A hand-built new frame already uses the current 32M layout. Do not
+  // migrate it through autoLayout() on first reload, undo or failed add.
+  if(columns.length===1){
+   p.settings.mountingLayoutRevision=4;
+   if(['3b','4b'].includes(p.settings.form))p.settings.individualDoorLayoutRevision=1;
+  }
+ }
  return p;
 }
 
@@ -535,6 +549,7 @@ export function autoLayout(p){
  const ties=!compact&&sections(p).length===2?by('tie').map(d=>{const c=newColumn(p,'tie',1,d.frame==='ACB3'?1200:700);c.devices=[d.id];placeRows(p,c);d.slot=12;return c}):[];
  if(compact){a[0].devices.push(compact.tie.id);compact.tie.columnId=a[0].id;compact.tie.slot=6;}
  p.columns=[...f1,...a,...ties,...b,...f2];
+ restoreMotorColumns(p,oldColumns);
  arrangeIncomerColumns(p);
  applyEngineeringSettings(p,{repackSingle:true});
  remapSmartExtras(p,oldColumns);
@@ -562,9 +577,44 @@ export function removeDevice(p,id){p.devices=p.devices.filter(d=>d.id!==id);p.co
 export function removeColumn(p,id){
  const c=p.columns.find(c=>c.id===id);
  if(!c)return p;
+ const owner=motorOwner(p,c);if(owner)throw Error('Сначала переместите или удалите пусковую линию в карточке '+owner.name+'.');
  p.columns=p.columns.filter(x=>x!==c);
  if(!c.devices.length)return applyEngineeringSettings(p);
  return autoLayout(p);
+}
+// Placement targets the user's selected feeder column, never a global auto-layout.
+// Dry-run the whole batch against the same constraints as manual movement first.
+export function placeInSelectedColumn(p,columnId,ids){
+ const c=p.columns.find(x=>x.id===columnId);
+ if(!c)throw Error('Колонна не найдена. Выберите раму ещё раз.');
+ if(!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length)throw Error('Выберите новые аппараты.');
+ const devices=ids.map(id=>p.devices.find(d=>d.id===id));
+ if(devices.some(d=>!d||d.columnId!=null||d.role!=='feeder'||c.role!=='feeder'||c.section!==d.section))
+  throw Error('Для отходящих аппаратов выберите раму своей секции.');
+ const trial=clone(p),target=trial.columns.find(x=>x.id===columnId),slots=[];
+ for(const id of ids){
+  const d=trial.devices.find(x=>x.id===id),rule=moduleRule(d,trial.settings.form);
+  const candidates=new Set();
+  if(rule.capacity>1||isModular(d)){
+   const compatible=columnDevices(trial,target).filter(x=>x.id!==target.integratedIncomer&&rowKey(trial,x)===rowKey(trial,d));
+   for(const at of compatible.map(x=>x.slot).sort((a,b)=>a-b))candidates.add(at);
+  }
+  for(let at=0;at+rule.m<=MOUNTING_MODULES;at++)candidates.add(at);
+  let plan,firstError;
+  for(const at of candidates){
+   try{plan=deviceMovePlan(trial,id,columnId,at);break;}
+   catch(error){if(!(error instanceof Error))throw error;firstError??=error;}
+  }
+  if(!plan){
+   if(firstError&&/по назначению|шинный отсек|предел аппаратов|для двух ACB1/i.test(firstError.message))throw firstError;
+   const prefix=ids.length>1?'В этой раме помещается '+slots.length+' из '+ids.length+'. ':'';
+   throw Error(prefix+columnLabel(p,c)+': нет свободного места для '+d.frame+' ('+rule.m+'М). Выберите другую раму или освободите место.');
+  }
+  slots.push(plan.s);
+  commitMountingPosition(trial,plan);
+ }
+ ids.forEach((id,index)=>moveDevice(p,id,columnId,slots[index]));
+ return slots;
 }
 export function deviceMovePlan(p,id,columnId,slot){
  const d=p.devices.find(d=>d.id===id),c=p.columns.find(c=>c.id===columnId);
@@ -572,6 +622,7 @@ export function deviceMovePlan(p,id,columnId,slot){
  return checkMountingPosition(p,d,c,slot,[d]);
 }
 function checkMountingPosition(p,d,c,slot,members,plate=false){
+ if(motorOwner(p,c))throw Error('Колонна занята монтажной платой пуска двигателя.');
  const others=columnDevices(p,c).filter(x=>!members.includes(x));
  const all=[...others,...members],sameSection=c.role==='feeder'&&all.every(member=>member.section===c.section);
  const mixed=sameSection&&mixedAcb1Feeder(all),stacked=sameSection&&stackedAcb1Feeder(all);
@@ -831,7 +882,7 @@ export function ifmPlacement(p){
   const origin=p.columns.findIndex(c=>c.id===d.columnId);
   if(origin<0){unplaced.push(d);continue;}
   const candidates=p.columns.map((c,index)=>({c,distance:Math.abs(index-origin)}))
-   .filter(({c})=>c.section===d.section&&!directAcbFeeder(p,c)).sort((a,b)=>a.distance-b.distance);
+   .filter(({c})=>c.section===d.section&&!motorOwner(p,c)&&!directAcbFeeder(p,c)).sort((a,b)=>a.distance-b.distance);
   let placed=false;
   for(const {c} of candidates){
    const existing=rows.find(row=>row.c===c&&row.devices.length<rowCapacity);
@@ -1160,12 +1211,13 @@ for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)c
 export function buildCabinetView(p,model=buildGeometry(p),{reviewBranches=false,reviewFeederCables=false}={}){
  const feeders=new Set(p.devices.filter(d=>d.role==='feeder').map(d=>d.id));
  const hiddenFeeder=r=>r.id.startsWith('FEEDER-')&&!(reviewBranches&&r.reviewBranch);
- return {...model,
+ return withMotorSolids(p,{...model,
   solids:model.solids.filter(b=>!(b.category==='copper'&&hiddenFeeder(b)||b.category==='cable'&&!reviewFeederCables&&feeders.has(b.id))),
   routes:model.routes.filter(r=>!hiddenFeeder(r)),
- };
+ });
 }
-export function issues(p){const a=planRisers(p).problems;for(const s of sections(p)){const n=p.devices.filter(d=>d.role==='incoming'&&d.section===s).length;if(n!==requiredInputs(p,s))a.push(`Секция ${s}: нужно ${requiredInputs(p,s)} вводных аппарата, добавлено ${n}`)}if(sections(p).length===2&&p.devices.filter(d=>d.role==='tie').length!==1)a.push('Добавьте один секционный аппарат');const bus=mainBus(p);if(!bus||!bus.adequate)a.push('Пакет главных шин не обеспечивает заданный ток при выбранной температуре/IP');for(const d of p.devices){a.push(...deviceIssues(d).map(s=>d.name+': '+s));if(!d.columnId)a.push(d.name+': не размещён');if(d.upstream)a.push(d.name+': монтаж аппарата перед автоматом и разделение требуют проверки');}for(const c of p.columns){if((c.sharedIncomers||c.role==='feeder'&&!directAcbFeeder(p,c))&&!verticalBus(p,c))a.push(c.id+': ток превышает таблицу вертикальных шин');if(columnDevices(p,c).some(d=>d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))a.push(c.id+': превышена монтажная высота')}
+export function issues(p){const a=planRisers(p).problems;for(const s of sections(p)){const n=p.devices.filter(d=>d.role==='incoming'&&d.section===s).length;if(n!==requiredInputs(p,s))a.push(`Секция ${s}: нужно ${requiredInputs(p,s)} вводных аппарата, добавлено ${n}`)}if(sections(p).length===2&&p.devices.filter(d=>d.role==='tie').length!==1)a.push('Добавьте один секционный аппарат');const bus=mainBus(p);if(!bus||!bus.adequate)a.push('Пакет главных шин не обеспечивает заданный ток при выбранной температуре/IP');for(const d of p.devices){a.push(...deviceIssues(d).map(s=>d.name+': '+s));if(!d.columnId)a.push(d.name+': не размещён');if(d.upstream)a.push(d.name+': монтаж аппарата перед автоматом и разделение требуют проверки');}for(const c of p.columns){if(!motorOwner(p,c)&&(c.sharedIncomers||c.role==='feeder'&&!directAcbFeeder(p,c))&&!verticalBus(p,c))a.push(c.id+': ток превышает таблицу вертикальных шин');if(columnDevices(p,c).some(d=>d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))a.push(c.id+': превышена монтажная высота')}
+ a.push(...motorIssues(p));
  for(const d of ifmPlacement(p).unplaced)a.push(d.name+' · IFM: нет места на отдельной DIN-рейке в этой секции.');
  if(p.settings.mainPosition==='bottom')a.push('Нижние главные шины: нужны дополнительные перегородки 2b; проверить нагрев аппаратов выше шин (B-8)');a.push('Стойкость при КЗ и комплект шинодержателей проверяются отдельно от токового подбора');a.push('Маршруты подключения к выводам аппаратов требуют монтажной привязки; отходящие перемычки и PE ещё не рассчитаны');return a;}
 function equipmentRows(p) {
@@ -1232,6 +1284,7 @@ function equipmentRows(p) {
    'SystemePact CCB, PDF 44 · минимум 100 мА при 24 В DC. Прямое подключение к DI без проверки не подтверждено.',provisional);
   for(const part of motorCatalogue.secondaryConnectionRows(d,control?.projectedOnly?{}:{wired:wantsWired,network:wantsNetwork,feedback}))
    addAccessory(part.ref,part.name,part.qty,part.unit,part.source,control?.unknownBody?provisional:{});
+  for(const item of motorProducts(d))addAccessory(item.ref,item.name,1,'шт','Systeme Electric',{orderConfirmed:false});
   if (d.upstream) addAccessory('',`${d.upstreamFrame}, ${d.upstreamRating} А перед автоматом`,1,'шт',d.upstreamFrame==='KM'?'Контактор':'Отдельный выключатель-разъединитель');
   if (hasIfmSelection(d,p)) {
    addAccessory('SPC-CM-01-06','IFM, ULP → Modbus',1,'шт','CCB 2026, PDF 20–23');
@@ -1295,6 +1348,7 @@ export function bom(p,kind){
   }
   for(const [label,qty] of compartments)add('',c.id+' · '+label,qty,'шт','SystemeBlock, стр.19');
   if(p.settings.depth===1000)add('',c.id+' · заднее расширение 400 мм',1,'компл','SystemeBlock, стр.23');
+  if(motorOwner(p,c))add('',c.id+' · монтажная плата пуска двигателя '+(c.width-100)+' × 1600 мм',1,'шт','Габаритная компоновка');
   const seen=new Set();
   for(const d of columnDevices(p,c)){
    if(seen.has(d.slot))continue;
@@ -1333,7 +1387,7 @@ export function bom(p,kind){
 }
 export function serialize(p){return JSON.stringify(p,null,2);}
 function validCompartments(values){return values===undefined||Boolean(values&&typeof values==='object'&&!Array.isArray(values)&&Object.entries(values).every(([key,value])=>Object.hasOwn(compartmentChoices,key)&&compartmentChoices[key].includes(value)));}
-export function parseProject(raw){if(raw.length>5e6)throw Error('Файл слишком большой');const p=JSON.parse(raw);if(p.format!==FORMAT||p.version!==1)throw Error('Неизвестный формат проекта');if(!p.settings||!Array.isArray(p.devices)||!Array.isArray(p.columns)||p.devices.length>1000)throw Error('Повреждённая структура');validateSmartProject(p);const ids=new Set(),placed=new Set();for(const d of p.devices){if(!d.id||ids.has(d.id)||!FAMILIES[d.frame]||!(isModular(d)?[1,2,3,4].includes(d.poles)&&modularReference(d):[3,4].includes(d.poles))||!Number.isFinite(d.rating)||!Number.isFinite(d.slot))throw Error('Некорректный аппарат');ids.add(d.id)}const cs=new Set();for(const c of p.columns){if(cs.has(c.id)||![700,1200].includes(c.width)||!compartmentChoices.busLeft.includes(c.busLeft)||!compartmentChoices.busRight.includes(c.busRight)||!compartmentChoices.cable.includes(c.cable)||!compartmentChoices.cableLeft.includes(c.cableLeft??0)||!validCompartments(c.compartments)||!Array.isArray(c.devices))throw Error('Некорректная колонна');cs.add(c.id);for(const id of c.devices){if(!ids.has(id)||placed.has(id)||p.devices.find(d=>d.id===id).columnId!==c.id)throw Error('Повреждены связи размещения');placed.add(id)}}for(const d of p.devices)if(d.columnId&&!placed.has(d.id))throw Error('Колонна аппарата отсутствует');if(![600,1000].includes(p.settings.depth)||!['one','two-one','two-tie','three-tie'].includes(p.settings.scheme))throw Error('Некорректные параметры');applyDeviceDefaults(p);p.next=Math.max(Number(p.next)||1,...[...ids,...cs].map(s=>(Number(s.slice(1))||0)+1));normalizeColumns(p);if(p.columns.length&&p.settings.mountingLayoutRevision!==4)autoLayout(p);if(p.devices.some(d=>d.columnId&&d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))autoLayout(p);if(overfilledModularRails(p))repackModularRails(p);if(['3b','4b'].includes(p.settings.form)&&(p.settings.individualDoorLayoutRevision!==1||p.devices.some(d=>FAMILIES[d.frame]?.family==='CCB'&&d.role!=='incoming'&&!d.orientationManual&&d.orientation!==(d.role==='tie'&&ccbInputGroup(p)?'vertical':'horizontal'))))autoLayout(p);
+export function parseProject(raw){if(raw.length>5e6)throw Error('Файл слишком большой');const p=JSON.parse(raw);if(p.format!==FORMAT||p.version!==1)throw Error('Неизвестный формат проекта');if(!p.settings||!Array.isArray(p.devices)||!Array.isArray(p.columns)||p.devices.length>1000)throw Error('Повреждённая структура');validateSmartProject(p);const ids=new Set(),placed=new Set();for(const d of p.devices){if(!d.id||ids.has(d.id)||!FAMILIES[d.frame]||!(isModular(d)?[1,2,3,4].includes(d.poles)&&modularReference(d):[3,4].includes(d.poles))||!Number.isFinite(d.rating)||!Number.isFinite(d.slot))throw Error('Некорректный аппарат');ids.add(d.id)}const cs=new Set();for(const c of p.columns){if(cs.has(c.id)||![700,1200].includes(c.width)||!compartmentChoices.busLeft.includes(c.busLeft)||!compartmentChoices.busRight.includes(c.busRight)||!compartmentChoices.cable.includes(c.cable)||!compartmentChoices.cableLeft.includes(c.cableLeft??0)||!validCompartments(c.compartments)||!Array.isArray(c.devices))throw Error('Некорректная колонна');cs.add(c.id);for(const id of c.devices){if(!ids.has(id)||placed.has(id)||p.devices.find(d=>d.id===id).columnId!==c.id)throw Error('Повреждены связи размещения');placed.add(id)}}for(const d of p.devices)if(d.columnId&&!placed.has(d.id))throw Error('Колонна аппарата отсутствует');if(![600,1000].includes(p.settings.depth)||!['one','two-one','two-tie','three-tie'].includes(p.settings.scheme))throw Error('Некорректные параметры');assertMotorChains(p);applyDeviceDefaults(p);p.next=Math.max(Number(p.next)||1,...[...ids,...cs].map(s=>(Number(s.slice(1))||0)+1));normalizeColumns(p);if(p.columns.length&&p.settings.mountingLayoutRevision!==4)autoLayout(p);if(p.devices.some(d=>d.columnId&&d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))autoLayout(p);if(overfilledModularRails(p))repackModularRails(p);if(['3b','4b'].includes(p.settings.form)&&(p.settings.individualDoorLayoutRevision!==1||p.devices.some(d=>FAMILIES[d.frame]?.family==='CCB'&&d.role!=='incoming'&&!d.orientationManual&&d.orientation!==(d.role==='tie'&&ccbInputGroup(p)?'vertical':'horizontal'))))autoLayout(p);
  p.settings.order??='center';
  if(p.columns.length&&p.settings.order==='edges'&&ccbInputGroup(p)&&!p.settings.compactEdgeOrderRevision){
   arrangeIncomerColumns(p);

@@ -1,3 +1,4 @@
+import {bindMotorFields,motorTab,motorFields,readMotorFields,motorFormErrors,assertMotorChains,allocateMotorColumn,motorOwner} from './motor-chain.mjs';
 import {modularPreview} from './layout-drawing.mjs';
 import {drawing as modularDrawing} from './drawing.mjs';
 import {article,breakingCapacity,tripNominals} from './references.mjs';
@@ -8,7 +9,7 @@ import {avrControllerName,schematic,elevation,svg,escape,dxf2d,dxf3d} from './dr
 import {surveyDefaults,surveyFields,surveyScheme} from './survey.mjs';
 import {drawingViewport} from './drawing-viewport.mjs';
 import {ccbIncomerDoorColumns} from './ccb-inputs.mjs';
-import {deviceDropPlan,mountingPlateMovePlan,moveMountingPlate,repositionEditedDevice,updateEditedAccessories,
+import {placeInSelectedColumn,deviceDropPlan,mountingPlateMovePlan,moveMountingPlate,repositionEditedDevice,updateEditedAccessories,
  setDeviceFrame,feederTrips,feederSelection,feederSelectionPlan,applyFeederSelection,ifmPlacement,requiresSmart5E,smartTrip,smartMeasurement,applySmartMeasurements} from './core.mjs';
 import {protectAvrDevice} from './smart-avr.mjs';
 import * as smartModular from './smart-modular.mjs';
@@ -42,11 +43,17 @@ const names={smart:['Умный щит','Сигналы, интерфейсы и
 function toast(s){$('#toast').textContent=s;$('#toast').style.display='block';clearTimeout(window.toastTimer);window.toastTimer=setTimeout(()=>$('#toast').style.display='none',4500)}
 function checkpoint(){history.push(serialize(project));if(history.length>30)history.shift()}
 function persist(){try{localStorage.setItem(storageKey,serialize(project));$('#saveStatus').textContent='Сохранён в браузере'}catch{$('#saveStatus').textContent='Сохраните в файл'}}
-function change(fn){checkpoint();try{fn(project);const fromMotor=fitOwnMotors(project);applyEngineeringSettings(project);normalizeColumns(project);persist();render();
+function change(fn){checkpoint();try{fn(project);const fromMotor=fitOwnMotors(project);applyEngineeringSettings(project);assertMotorChains(project);normalizeColumns(project);persist();render();
  if(fromMotor.changes.length)toast(fromMotor.changes.map(x=>x.name+(x.from!==x.to?' → стационарный, привод ':' · привод ')+x.motorRef).join(' · '));
  return true}catch(e){project=applyEngineeringSettings(activateSmartPolicy(parseProject(history.pop())));toast(e.message);return false}}
 function download(name,data,type='application/json'){const u=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),2000)}
 function option(values,current,labels={}){return values.map(v=>`<option value="${E(v)}" ${String(v)===String(current)?'selected':''}>${E(labels[v]??v)}</option>`).join('')}
+function feederTripOptions(current){
+ const exact=new Set(['SystemeLogic 2.2','SystemeLogic 2.3','SystemeLogic 5.2E','SystemeLogic 5.3E']);
+ const visible=Object.keys(feederTrips).filter(k=>!exact.has(k));
+ const saved=exact.has(current)?'<option value="'+E(current)+'" selected hidden>'+E(current)+'</option>':'';
+ return saved+option(visible,current,feederTrips);
+}
 function field(label,key,value,type='text',extra=''){return `<label>${label}<input name="${key}" type="${type}" value="${E(value)}" ${extra}></label>`}
 function select(label,key,values,value,labels={}){return `<label>${label}<select name="${key}">${option(values,value,labels)}</select></label>`}
 function check(label,key,value){return `<label class="check"><input type="checkbox" name="${key}" ${value?'checked':''}>${label}</label>`}
@@ -75,7 +82,7 @@ if(view==='3d')html=`<label><input type="checkbox" id="opposedMode" ${opposedMod
    <strong>Новые отходящие</strong>
    <label>Icu, кА<select id="quickFeederIcu">${option(['',...Object.keys(ccbLevels)],feederIcu,{'':'—'})}</select></label>
    <label>Исполнение<select id="quickFeederMount">${option(['',...Object.keys(mountLabel)],feederMount,{'':'—',...mountLabel})}</select></label>
-   <label>Расцепитель<select id="quickFeederTrip">${option(Object.keys(feederTrips),feederTrip,feederTrips)}</select></label>
+   <label>Расцепитель<select id="quickFeederTrip">${feederTripOptions(feederTrip)}</select></label>
    <button id="applyFeeders" ${count?'':'disabled'}>Применить к существующим${count?' · '+count:''}</button>
    <span>CCB и ACB · «—» оставляет индивидуальный выбор</span>
    ${exceptions.length?`<details><summary>Пропущенные параметры · ${exceptions.length}</summary>Сохранятся прежние значения для ${exceptions.join(', ')}.</details>`:''}
@@ -139,6 +146,7 @@ function render(){
  if(view==='smart')renderSmart(surface,$('#toolbar'),project,ifmPlacement(project),smartTab,{
   change,download,deviceDialog,downloadSmartDwg:smart=>downloadSurveyDwg(false,smart),showTab:tab=>{smartTab=tab;surface.scrollTop=0;render()},
  });
+ if(view==='smart'&&surveyExporting)syncDwgButtons();
  if(view==='bom')renderBom(surface);
  if(view==='survey'){
   const g=surveyScheme(project,{emptyCell:'-'});
@@ -237,6 +245,12 @@ function surveyParametersDialog(){
  editing=null;
  showDialog('survey','Параметры НКУ',`<div class="form-grid"><div class="note full">Сборные шины ${E(project.settings.mainCurrent)} А · ${E(project.settings.ip)} · секционирование ${E(project.settings.form)}</div>${fields.join('')}</div>`);
 }
+function syncDwgButtons(){
+ if(view==='survey'){toolbar();return;}
+ const b=$('#smartDwg');if(!b)return;
+ if(surveyExporting&&!b.disabled){b.dataset.pendingDwg=b.textContent;b.textContent='Формируется DWG…';b.disabled=true;}
+ else if(!surveyExporting&&b.hasAttribute('data-pending-dwg')){b.disabled=false;b.textContent=b.dataset.pendingDwg;delete b.dataset.pendingDwg;}
+}
 async function downloadSurveyDwg(segmentedIncomers=false,smart=false){
  if(surveyExporting||(!project.devices.length&&(!smart||!project.columns.length)))return;
  const filename=(project.name||'НКУ').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,100)+
@@ -244,7 +258,7 @@ async function downloadSurveyDwg(segmentedIncomers=false,smart=false){
  const endpoint=new URL(document.documentElement.dataset.surveyDwgEndpoint,document.baseURI);
  const exportProject=segmentedIncomers?{...project,settings:{...project.settings,incomerDoorMode:'segmented'}}:project;
  surveyExporting=true;
- toolbar();
+ syncDwgButtons();
  try{
   let response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:smart?JSON.stringify({...JSON.parse(serialize(exportProject)),nkuDwgMode:'smart-2026-12-14'}):serialize(exportProject)});
   if(response.status===202){
@@ -262,7 +276,7 @@ async function downloadSurveyDwg(segmentedIncomers=false,smart=false){
   download(filename,await response.blob(),'application/acad');
   toast(smart?'DWG сформирован: опросные листы и фасад автоматики «Умный щит».':'DWG сформирован. Шесть листов расположены в модели.');
  }catch(error){toast(error instanceof TypeError?'Не удалось подключиться к серверу DWG.':error.message);}
- finally{surveyExporting=false;toolbar();}
+ finally{surveyExporting=false;syncDwgButtons();}
 }
 
 function selectObject(id){
@@ -454,7 +468,7 @@ function deviceCableField(d){
  return select(incoming?'Ввод кабеля':'Выход кабеля',side,['top','bottom'],d[side],
   incoming?{top:'Сверху',bottom:'Снизу'}:{top:'Вверх',bottom:'Вниз'});
 }
-function deviceForm(quantity=1){if(isModular(editing))return modularForm(quantity);const d=editing,f=FAMILIES[d.frame],isNew=!project.devices.some(x=>x.id===d.id),main=`<div class="form-grid device-pane" data-pane="main">${field('Обозначение','name',d.name)}${isNew?field('Количество одинаковых аппаратов','quantity',quantity,'number','min="1" max="50" required'):''}${select('Назначение','role',Object.keys(roleLabel),d.role,roleLabel)}${select('Секция','section',sections(project),d.section)}${select('Типоразмер','frame',Object.keys(FAMILIES),d.frame,modularFamilyLabels)}${select('Аппарат','kind',['breaker','switch'],d.kind,{breaker:'Автоматический выключатель',switch:'Выключатель-разъединитель'})}${select('Полюсов','poles',[3,4],d.poles)}${select('Номинал аппарата, А','rating',f.ratings,d.rating)}${select('Расцепитель','trip',d.kind==='switch'?['Без расцепителя']:f.trips,d.kind==='switch'?'Без расцепителя':d.trip)}${d.kind==='breaker'&&f.family!=='CCB'?select('Номинал расцепителя, А','tripRating',tripNominals(d),d.tripRating??d.rating):''}${select('Исполнение','mount',f.mounts,d.mount,mountLabel)}${f.family==='CCB'?select('Ориентация','orientation',['vertical','horizontal'],d.orientation,{vertical:'Вертикально',horizontal:'Горизонтально'}):''}${f.family==='CCB'?select('Отключающая способность Icu, кА','icu',Object.keys(ccbLevels),d.icu??50):''}${deviceCableField(d)}<div class="note full" id="resolvedArticle"></div></div>`,accessories=`<div class="form-grid device-pane" data-pane="accessories"><h3>Принадлежности</h3>${check('Моторный привод','motor',d.motor)}${f.family==='CCB'?select('Род тока привода','controlCurrent',['AC','DC'],d.controlCurrent??'AC')+field('Напряжение привода, В','controlVoltage',d.controlVoltage??220,'number','min="1" max="450"')+field('Измеренная длина трассы ULP, м (необязательно)','ulpLengthM',d.ulpLengthM??'','number','min="0.05" max="10" step="0.01"')+'<div class="note full" id="motorInfo"></div>':''}${check('Независимый расцепитель MX','mx',d.mx)}${check('Минимальное напряжение MN','mn',d.mn)}${field('Количество контактов OF','of',d.of,'number','min="0" max="12"')}${check('Контакт SD','sd',d.sd)}${check('Контакт SDE','sde',d.sde)}${check('Modbus через IFM','comm',d.comm)}${select('Сигналы IFM','ifmSignals',['both','ti','ts','all','tsTu'],d.ifmSignals??'both',{both:'ТИ и ТС · BSCM',ti:'Только ТИ',ts:'Только ТС · BSCM',all:'ТИ, ТС и ТУ · Motor COM',tsTu:'ТС и ТУ · Motor COM'})}${check('Аппарат перед автоматом','upstream',d.upstream)}${select('Аппарат','upstreamFrame',['SD','CCB NA','KM'],d.upstreamFrame,{KM:'Контактор KM'})}${field('Номинальный ток, А','upstreamRating',d.upstreamRating,'number','min="16" max="1250"')}</div>`;showDialog('device',d.name,`<div class="device-tabs"><button type="button" data-device-tab="main">Аппарат</button><button type="button" data-device-tab="accessories">Аксессуары</button></div>${main}${accessories}<div id="formError"></div>`);
+function deviceForm(quantity=1){if(isModular(editing))return modularForm(quantity);const d=editing,f=FAMILIES[d.frame],isNew=!project.devices.some(x=>x.id===d.id),main=`<div class="form-grid device-pane" data-pane="main">${field('Обозначение','name',d.name)}${isNew?field('Количество одинаковых аппаратов','quantity',quantity,'number','min="1" max="50" required'):''}${select('Назначение','role',Object.keys(roleLabel),d.role,roleLabel)}${select('Секция','section',sections(project),d.section)}${select('Типоразмер','frame',Object.keys(FAMILIES),d.frame,modularFamilyLabels)}${select('Аппарат','kind',['breaker','switch'],d.kind,{breaker:'Автоматический выключатель',switch:'Выключатель-разъединитель'})}${select('Полюсов','poles',[3,4],d.poles)}${select('Номинал аппарата, А','rating',f.ratings,d.rating)}${select('Расцепитель','trip',d.kind==='switch'?['Без расцепителя']:f.trips,d.kind==='switch'?'Без расцепителя':d.trip)}${d.kind==='breaker'&&f.family!=='CCB'?select('Номинал расцепителя, А','tripRating',tripNominals(d),d.tripRating??d.rating):''}${select('Исполнение','mount',f.mounts,d.mount,mountLabel)}${f.family==='CCB'?select('Ориентация','orientation',['vertical','horizontal'],d.orientation,{vertical:'Вертикально',horizontal:'Горизонтально'}):''}${f.family==='CCB'?select('Отключающая способность Icu, кА','icu',Object.keys(ccbLevels),d.icu??50):''}${deviceCableField(d)}<div class="note full" id="resolvedArticle"></div></div>`,accessories=`<div class="form-grid device-pane" data-pane="accessories"><h3>Принадлежности</h3>${check('Моторный привод','motor',d.motor)}${f.family==='CCB'?select('Род тока привода','controlCurrent',['AC','DC'],d.controlCurrent??'AC')+field('Напряжение привода, В','controlVoltage',d.controlVoltage??220,'number','min="1" max="450"')+field('Измеренная длина трассы ULP, м (необязательно)','ulpLengthM',d.ulpLengthM??'','number','min="0.05" max="10" step="0.01"')+'<div class="note full" id="motorInfo"></div>':''}${check('Независимый расцепитель MX','mx',d.mx)}${check('Минимальное напряжение MN','mn',d.mn)}${field('Количество контактов OF','of',d.of,'number','min="0" max="12"')}${check('Контакт SD','sd',d.sd)}${check('Контакт SDE','sde',d.sde)}${check('Modbus через IFM','comm',d.comm)}${select('Сигналы IFM','ifmSignals',['both','ti','ts','all','tsTu'],d.ifmSignals??'both',{both:'ТИ и ТС · BSCM',ti:'Только ТИ',ts:'Только ТС · BSCM',all:'ТИ, ТС и ТУ · Motor COM',tsTu:'ТС и ТУ · Motor COM'})}${check('Аппарат перед автоматом','upstream',d.upstream)}${select('Аппарат','upstreamFrame',['SD','CCB NA','KM'],d.upstreamFrame,{KM:'Контактор KM'})}${field('Номинальный ток, А','upstreamRating',d.upstreamRating,'number','min="16" max="1250"')}</div>`;showDialog('device',d.name,`<div class="device-tabs"><button type="button" data-device-tab="main">Аппарат</button><button type="button" data-device-tab="accessories">Аксессуары</button>${motorTab(d)}</div>${main}${accessories}${motorFields(project,d)}<div id="formError"></div>`);
  const refView=()=>{
   const nominal=$('#dialogBody [name="tripRating"]'),tripField=$('#dialogBody [name="trip"]');
   if(nominal)nominal.innerHTML=option(tripNominals(editing),editing.tripRating);
@@ -507,6 +521,8 @@ function deviceForm(quantity=1){if(isModular(editing))return modularForm(quantit
   if(skipped.length)$('#resolvedArticle').textContent+=' Общие настройки недоступны для этого аппарата ('+skipped.join(', ')+').';
  };refView();
  if(f.family==='ACB')for(const key of ['motor','mx','mn','of','sd','sde','comm']){const el=$('#dialogBody [name="'+key+'"]');if(el)el.closest('label').hidden=true;}
+ bindMotorFields(project,editing,$('#dialogBody'));
+ if(deviceTab==='motorChain'&&!motorTab(editing))deviceTab='main';
  const activateTab=tab=>{deviceTab=tab;$('#dialogBody').querySelectorAll('[data-pane]').forEach(pane=>pane.hidden=pane.dataset.pane!==tab);$('#dialogBody').querySelectorAll('[data-device-tab]').forEach(button=>button.classList.toggle('active',button.dataset.deviceTab===tab));};
  $('#dialogBody').querySelectorAll('[data-device-tab]').forEach(button=>button.onclick=()=>activateTab(button.dataset.deviceTab));activateTab(deviceTab);
  $('#dialogBody').onchange=e=>{readDevice(e.target.name);refView()};
@@ -551,7 +567,7 @@ function modularForm(quantity){
  const supported=smartModular.modularContactParts&&['S9FN','S9FH','S9HH','S9D'].includes(d.frame);
  const mx=[{ref:'',label:'Без MX'},...entries.filter(x=>x.ref&&(!x.frames||x.frames.includes(d.frame)))];
  const refLabel=Object.fromEntries(mx.map(x=>[x.ref,x.ref?x.ref+' · '+(x.label??x.name??'Независимый расцепитель'):x.label]));
- const tabs='<div class="device-tabs"><button type="button" data-device-tab="main">Аппарат</button><button type="button" data-device-tab="accessories">Аксессуары</button></div>';
+ const tabs='<div class="device-tabs"><button type="button" data-device-tab="main">Аппарат</button><button type="button" data-device-tab="accessories">Аксессуары</button>'+motorTab(d)+'</div>';
  showDialog('device',d.name,tabs+`<div class="form-grid device-pane" data-pane="main">
   ${field('Обозначение','name',d.name)}
   ${isNew?field('Количество одинаковых аппаратов','quantity',quantity,'number','min="1" max="50" required'):''}
@@ -567,7 +583,9 @@ function modularForm(quantity){
   ${supported?(automatic?'<div class="note full">ДК и СК подбираются автоматически для совместимых аппаратов; независимый расцепитель MX остаётся явным выбором.</div>':select('Боковые контакты','modularMode',options,d.smartMode??'auto',labels)):'<div class="note full">ДК и СК для выбранной серии недоступны.</div>'}
   ${supported&&mx.length>1?select('Независимый расцепитель','modularMx',mx.map(x=>x.ref),d.modularMx??'',refLabel):''}
   <div class="full" id="modularPreview" aria-live="polite"></div>
- </div><div id="formError"></div>`);
+ </div>${motorFields(project,d)}<div id="formError"></div>`);
+ bindMotorFields(project,editing,$('#dialogBody'));
+ if(deviceTab==='motorChain'&&!motorTab(editing))deviceTab='main';
  const activateTab=tab=>{deviceTab=tab;$('#dialogBody').querySelectorAll('[data-pane]').forEach(pane=>pane.hidden=pane.dataset.pane!==tab);$('#dialogBody').querySelectorAll('[data-device-tab]').forEach(button=>button.classList.toggle('active',button.dataset.deviceTab===tab));};
  $('#dialogBody').querySelectorAll('[data-device-tab]').forEach(button=>button.onclick=()=>activateTab(button.dataset.deviceTab));activateTab(deviceTab);
  $('#dialogBody [name="frame"]').onchange=e=>switchFrame(e.target.value);
@@ -594,6 +612,7 @@ function modularForm(quantity){
 function values(){const data={};for(const el of $('#editorForm').elements){if(!el.name)continue;data[el.name]=el.type==='checkbox'?el.checked:el.value}return data;}
 function readDevice(changed){
  const data=values();
+ readMotorFields(editing,data);
  if(changed==='motor'&&data.motor===false&&policyActive(project)&&FAMILIES[editing.frame]?.family==='CCB'&&editing.role==='feeder'){
   delete editing.smartLegacyIfm;delete editing.smartMotorMigration;
   if(editing.smartTuWired==='both')delete editing.smartTuWired;
@@ -651,7 +670,7 @@ function columnDialog(c=null){
  editing=c?clone(c):newColumn(clone(project));
  const compartments=Object.entries(compartmentChoices).map(([field,widths])=>select(compartmentLabels[field]+' · мм',field,
   ['auto',...widths],editing.compartments?.[field]??'auto',{auto:'Авто · '+(editing[field]??0)+' мм'})).join('');
- const role=editing.devices.length?kv('Назначение',roleLabel[editing.role])+kv('Секция',editing.section)
+ const role=editing.devices.length||motorOwner(project,editing)?kv('Назначение',roleLabel[editing.role])+kv('Секция',editing.section)
   :select('Роль колонки','role',['incoming','tie','feeder'],editing.role,roleLabel)+select('Секция','section',sections(project),editing.section);
  showDialog('column',c?columnLabel(project,c):'Добавить раму','<div class="form-grid">'+role+
   select('Основная ширина, мм','width',[700,1200],editing.width)+compartments+
@@ -681,18 +700,21 @@ $('#editorForm').onsubmit=e=>{
   const measuring=project.settings.smartPanel?smartMeasurement(editing,{project}):{};
   if(measuring.patch)Object.assign(editing,measuring.patch);
   const errors=deviceIssues(editing);
+  errors.push(...motorFormErrors(project,editing,amount));
   if(measuring.issue)errors.push(measuring.issue);
   if(editing.kind==='breaker'&&FAMILIES[editing.frame]?.family==='CCB'&&!article(editing))
    errors.push('Выберите номинал из каталожных вариантов для этого расцепителя.');
   if(errors.length){$('#formError').innerHTML='<div class="error">'+errors.map(E).join('<br>')+'</div>';return}
   const d=clone(editing),created=[];
   if(!change(p=>{
+   allocateMotorColumn(p,d,newColumn,configureColumn);
    const i=p.devices.findIndex(x=>x.id===d.id);
    if(i>=0){
     const before=p.devices[i],reposition=editChangesPlacement(before,d,p.settings.form);
     if(FAMILIES[d.frame]?.family==='CCB'&&before.orientation!==d.orientation)d.orientationManual=true;
     updateEditedAccessories(p,d,before);
     p.devices[i]=d;
+    if(d.motorChain&&!d.columnId)return autoLayout(p);
     if(reposition&&p.columns.length)repositionEditedDevice(p,d,before);
     return;
    }
@@ -702,9 +724,16 @@ $('#editorForm').onsubmit=e=>{
     copy.name=d.autoName?seed.name:amount>1?d.name+' '+(n+1):d.name;
     p.devices.push(copy);created.push(copy.id);
    }
-   if(amount===1&&d.columnId&&!isModular(d)&&!p.columns.find(c=>c.id===d.columnId)?.sharedIncomers){
-    const c=p.columns.find(c=>c.id===d.columnId);
-    if(c)moveDevice(p,created[0],c.id,0);
+   const targetColumn=p.columns.find(c=>c.id===d.columnId);
+   if(d.columnId&&d.role==='feeder'&&!targetColumn?.sharedIncomers){
+    try{placeInSelectedColumn(p,d.columnId,created);}
+    catch(error){
+     const out=$('#formError');
+     if(out){out.innerHTML='<div class="error" role="alert">'+E(error.message)+'</div>';out.scrollIntoView({block:'nearest'});}
+     throw error;
+    }
+   }else if(amount===1&&targetColumn&&!isModular(d)&&!targetColumn.sharedIncomers){
+    moveDevice(p,created[0],targetColumn.id,0);
    }else if(p.columns.length)autoLayout(p);
   }))return;
   selected=created[0]||d.id;

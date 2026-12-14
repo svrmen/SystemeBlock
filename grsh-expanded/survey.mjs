@@ -1,4 +1,5 @@
 import {pmPlan} from './smart-pm.mjs';
+import {motorLabel} from './motor-chain.mjs';
 import {sections} from './core.mjs';
 import {mountLabel} from './catalog.mjs';
 import {article,breakingCapacity} from './references.mjs';
@@ -6,7 +7,7 @@ import {ccbControlPlan,motorRequested} from './smart-remote.mjs';
 import {hasIfmSelection,usesSmartBscm} from './smart-panel.mjs';
 import {resolveModularContacts} from './smart-modular.mjs';
 import {isModular,modularReference} from './modular.mjs';
-import {avrControllerName,breakerLabels,conductorMarks,drawing,sourceLead,symbol,tieHalfLength,transformerSymbol} from './drawing.mjs';
+import {avrControllerName,breakerLabels,conductorMarks,drawMotorPowerBranch,drawing,sourceLead,symbol,tieHalfLength,transformerSymbol} from './drawing.mjs';
 import {inputEntryName} from './power-source.mjs';
 
 export const surveyFields = [
@@ -195,6 +196,11 @@ function deviceRows(p) {
   ]:[]),
   ['Тип присоединения',d=>d.role==='tie'?'Шины':d.role==='incoming'?inputEntryName(d):(d.outlet==='top'?'Кабель вверх':'Кабель вниз')],
   ['Аппарат перед автоматом',d=>d.upstream?`${d.upstreamFrame} · ${d.upstreamRating} А`:''],
+  ...(p.devices.some(d=>d.role==='feeder'&&d.motorChain)?[
+   ['Контактор',d=>d.role==='feeder'&&d.motorChain?[motorLabel(d,'contactor'),d.motorChain.contactor?.ref].filter(Boolean).join(' · '):''],
+   ['Устройство плавного пуска',d=>d.role==='feeder'&&d.motorChain?.starter?[motorLabel(d,'starter'),d.motorChain.softStarter?.ref].filter(Boolean).join(' · '):''],
+   ['Номер панели пусковой цепи',d=>d.role==='feeder'&&d.motorChain?panels.get(d.motorChain.columnId):''],
+  ]:[]),
   ['Маркировка кабеля',placeholder],
   ['Марка и сечение кабеля',placeholder],
  ];
@@ -239,7 +245,8 @@ function drawDeviceBranch(g,p,d,x,from,to,incoming,width){
 export function surveyScheme(p, {emptyCell='',extraParameters=[],cadContentHeight=Infinity}={}) {
  const slots=surveyOrder(p);
  const rows=deviceRows(p);
- const gridY=98, busY=302, rowsY=455;
+ const starterSpace=slots.some(({d})=>d.role==='feeder'&&d.motorChain)?105:0;
+ const gridY=98, busY=302, rowsY=455+starterSpace;
  const extraHeight=extraParameters.length?(extraParameters.length+1)*39+18:0;
  const height=rowsY+rows.length*rowHeight+95+extraHeight;
  const scale=Math.min(surveyCadScale*10,cadContentHeight/height);
@@ -290,7 +297,9 @@ export function surveyScheme(p, {emptyCell='',extraParameters=[],cadContentHeigh
     fittedText(g,`${d.transformerKva} кВА`,x+24,179,cellRight-x-32,10,'NAME',id);
    }
    g.circle(x,busY,2.7,'NODE',id);
-   drawDeviceBranch(g,p,d,x,from,to,incoming,cellRight-x-32);
+   const branchEnd=incoming?to:to-starterSpace;
+   drawDeviceBranch(g,p,d,x,from,branchEnd,incoming,cellRight-x-32);
+   if(!incoming&&starterSpace)drawMotorPowerBranch(g,d,x,branchEnd,to);
    const tip=incoming?from+5:to;
    if(!incoming||!d.transformerKva)for(const side of [-1,1])g.line(x,tip,x+side*4,tip-6,'WIRE',id);
   }

@@ -8,6 +8,7 @@ import {isModular,modularReference} from './modular.mjs';
 import {breakingLevel} from './references.mjs';
 import {motorRequested} from './smart-remote.mjs';
 import {inputLinkName} from './power-source.mjs';
+import {motorLabel} from './motor-chain.mjs';
 export const escape=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const GOST_A_STYLE={name:'GOST A',font:'GOST_A.TTF'};
 export function drawing(width,height){const shapes=[];return {width,height,shapes,line(x,y,x2,y2,layer='WIRE',id=null){shapes.push({type:'line',x,y,x2,y2,layer,id})},rect(x,y,w,h,layer='FRAME',id=null){shapes.push({type:'rect',x,y,w,h,layer,id})},text(x,y,text,size=12,layer='TEXT',id=null,alignment=false,widthFactor=1){shapes.push({type:'text',x,y,text,size,layer,id,centered:alignment===true,rightAligned:alignment==='right',widthFactor})},circle(x,y,r,layer='NODE',id=null){shapes.push({type:'circle',x,y,r,layer,id})}};}
@@ -124,8 +125,25 @@ function avrBadge(g,p,x,inputs,drive=null){
   dashPath(g,[[x+side*half,mid],[m.x,mid],[m.x,m.y+m.radius]]);
  }
 }
+// Draw only the power path; this is not a control/energizing or bypass wiring diagram.
+export function drawMotorPowerBranch(g,d,x,from,to){
+ const chain=d?.role==='feeder'&&d.motorChain;
+ if(!chain){g.line(x,from,x,to,'WIRE',d?.id);return;}
+ const gap=(to-from)/(chain.starter?3:2),km=from+gap,head=8,id=d.id;
+ g.line(x,from,x,km-head,'WIRE',id);
+ g.circle(x,km-head,1.3,'UGO',id);g.circle(x,km+head,1.3,'UGO',id);
+ g.line(x,km+head,x-9,km-head,'UGO',id);
+ g.text(x+17,km,motorLabel(d,'contactor'),9,'NAME',id);
+ if(!chain.starter){g.line(x,km+head,x,to,'WIRE',id);return;}
+ const uz=km+gap;
+ g.line(x,km+head,x,uz-11,'WIRE',id);g.rect(x-12,uz-11,24,22,'UGO',id);
+ g.line(x-7,uz+6,x+7,uz-6,'UGO',id);
+ g.text(x+17,uz,motorLabel(d,'starter')+' · УПП',9,'NAME',id);
+ g.line(x,uz+11,x,to,'WIRE',id);
+}
 export function schematic(p){
- const secs=sections(p),pitch=p.devices.some(d=>d.role==='feeder'&&motorRequested(p,d))?162:120,widths=secs.map(s=>Math.max(370,p.devices.filter(d=>d.section===s&&d.role==='feeder').length*pitch+60));const W=widths.reduce((s,w)=>s+w,0)+(secs.length-1)*150+100,g=drawing(W,730);g.text(45,40,p.name,21,'TITLE');g.text(45,65,'Однолинейная схема · 0,4 кВ · УГО ГОСТ 2.755-87',11);let start=50,inputIndex=0;const bounds=[],avrInputs=[];
+ const extra=p.devices.some(d=>d.role==='feeder'&&d.motorChain)?105:0;
+ const secs=sections(p),pitch=p.devices.some(d=>d.role==='feeder'&&motorRequested(p,d))?162:120,widths=secs.map(s=>Math.max(370,p.devices.filter(d=>d.section===s&&d.role==='feeder').length*pitch+60));const W=widths.reduce((s,w)=>s+w,0)+(secs.length-1)*150+100,g=drawing(W,730+extra);g.text(45,40,p.name,21,'TITLE');g.text(45,65,'Однолинейная схема · 0,4 кВ · УГО ГОСТ 2.755-87',11);let start=50,inputIndex=0;const bounds=[],avrInputs=[];
  const dev=(d,x,y,role,section,mirrorMotor=false)=>{
   const id=d?.id||`add:${role}:${section}`,controlled=p.settings.avr&&role==='incoming';
   const motor=Boolean(d&&(motorRequested(p,d)||controlled));
@@ -172,10 +190,12 @@ export function schematic(p){
  for(let i=0;i<Math.max(ds.length,1);i++){
   const d=ds[i],x=start+35+i*pitch,y=d?.upstream?505:465;
   g.line(x,345,x,d?.upstream?y-117:y-45);g.circle(x,345,3);dev(d,x,y,'feeder',section);
-  g.line(x,y+45,x,590);g.line(x,590,x-4,582);g.line(x,590,x+4,582);
+  const bottom=590+extra;
+  if(d?.motorChain)drawMotorPowerBranch(g,d,x,y+45,bottom);else g.line(x,y+45,x,bottom);
+  g.line(x,bottom,x-4,bottom-8);g.line(x,bottom,x+4,bottom-8);
   marks(x,363,d?.poles??p.settings.poles,d?.id);
-  marks(x,568,d?.poles??p.settings.poles,d?.id);
-  g.text(x-10,610,d?.name||'Линия',10);
+  marks(x,568+extra,d?.poles??p.settings.poles,d?.id);
+  g.text(x-10,610+extra,d?.name||'Линия',10);
  }
  start=right+150;
  });if(secs.length===2){
@@ -194,7 +214,7 @@ export function schematic(p){
  }else if(p.settings.avr&&p.settings.scheme==='two-one'&&avrInputs.length===2){
   avrBadge(g,p,(avrInputs[0].x+avrInputs[1].x)/2,avrInputs);
  }
- g.text(45,668,`Главные шины: Cu-ETP ${busLabel(mainBus(p))} / фазу`,11);return g;
+ g.text(45,668+extra,`Главные шины: Cu-ETP ${busLabel(mainBus(p))} / фазу`,11);return g;
 }
 export function elevation(p,mode='front') {
  return cabinetProjection(p,buildCabinetView(p),mode,drawing);

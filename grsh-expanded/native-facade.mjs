@@ -1,4 +1,5 @@
-import {buildCabinetView,buildGeometry,clone,columnWidth,mainBus,placements} from './core.mjs';
+import {paintMotorDetails,paintMotorPlan} from './motor-plate-view.mjs';
+import {buildCabinetView,buildGeometry,clone,columnLabel,columnWidth,mainBus,placements} from './core.mjs';
 import {frameParts,mainFrameX} from './cabinet-routing.mjs';
 import {drawMeter} from './smart-pm-drawing.mjs';
 import {cabinetProjection} from './layout-drawing.mjs';
@@ -555,6 +556,10 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
     {state:part==='main'?null:width===200?'Left':'Right',sx:flip?-1:1});
    x+=width;
   }
+ }
+ if(!showAutomationInternal){
+  paintMotorPlan(g,project,model,left,planTop);
+  paintMotorDetails(g,project,model,columnLabel);
  }
  for(const {d,x} of poses){
   const size=buswayPlan[d.rating];

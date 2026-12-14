@@ -123,6 +123,7 @@ function barriers(g,nodes){
  const boxes=[];
  const add=(b,id,margin=3)=>{if(valid(b))boxes.push({l:b.x-margin,t:b.y-margin,r:rx(b)+margin,b:by(b)+margin,id});};
  for(const c of g.smart.cards)add(c.bbox,c.id,c.kind==='ifm'?3.5:2.5);
+ for(const b of g.smart.motorObstacles??[])add(b,null,4);
  for(const n of nodes.values())if(!n.card&&valid(n.bbox))add(n.bbox,n.id);
  for(const s of g.shapes){
   if(s.type==='text'){

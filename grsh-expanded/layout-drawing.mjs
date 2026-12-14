@@ -1,3 +1,4 @@
+import {paintInternalMotors,paintMotorDetails,paintMotorPlan} from './motor-plate-view.mjs';
 import {modularReference,modularSpan} from './modular.mjs';
 import {modularContactBodies,modularContactSpan} from './smart-modular.mjs';
 import {modularAuxGeometry} from './smart-modular.mjs';
@@ -185,14 +186,14 @@ function frontView(g,p,model,devices,mode) {
    }
   }
   if (inside&&b.category==='frame'&&b.z<40) g.rect(x,y,b.w,b.h,'JAMB',id);
-  if (inside&&b.category==='plate'&&!b.mountSpacer) g.rect(x,y,b.w,b.h,'MOUNT',id);
+  if (inside&&!b.motorMount&&b.category==='plate'&&!b.mountSpacer) g.rect(x,y,b.w,b.h,'MOUNT',id);
   if (inside&&b.category==='dinRail') g.rect(x,y,b.w,b.h,'DIN_RAIL',id);
   if (inside&&b.category==='ifm'){
    g.rect(x,y,b.w,b.h,'DEVICE_CAP',id);
    g.text(x+b.w/2,y+7,b.label,17,'APPARATUS_MARK',null,'right');
   }
   if (inside&&b.category==='avrRail') g.rect(x,y,b.w,b.h,'JAMB',id);
-  if (inside&&b.category==='avrControl') g.rect(x,y,b.w,b.h,'DEVICE_CAP',id);
+  if (inside&&!b.motorMount&&b.category==='avrControl') g.rect(x,y,b.w,b.h,'DEVICE_CAP',id);
   if (!inside&&b.category==='door') {
    const layer=b.part==='main'?'DOOR_PANEL':'SERVICE_PANEL';
    g.rect(x,y,b.w,b.h,layer,id);
@@ -237,7 +238,7 @@ function frontView(g,p,model,devices,mode) {
    const layer=b.category==='avrRed'?'RED':b.category==='avrGreen'?'GREEN':b.category==='avrDisplay'?'SCREEN':'HANDLE';
    g.rect(x,y,b.w,b.h,layer,id);
   }
-  if (inside&&b.category==='upstream') g.rect(x,y,b.w,b.h,'DEVICE_CAP',id);
+  if (inside&&!b.motorMount&&b.category==='upstream') g.rect(x,y,b.w,b.h,'DEVICE_CAP',id);
  }
  if (inside||p.settings.form==='2b') {
   for (const b of devices) {
@@ -332,5 +333,8 @@ export function cabinetProjection(p,model,mode,createDrawing) {
  }
  if (front) frontView(g,p,model,devices,mode);
  if (plan) planView(g,p,model,devices,planY);
+ if (mode==='internal')paintInternalMotors(g,p);
+ if (plan)paintMotorPlan(g,p,model,left,planY);
+ if (mode==='sheet')paintMotorDetails(g,p,model,columnLabel);
  return g;
 }
