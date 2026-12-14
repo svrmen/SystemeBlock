@@ -275,8 +275,10 @@ function dinRail(g,x,y,length=DIN_WIDTH){
  addBlock(g,'Din rail',x,y,{angle:-90,sy:length/1600,layer:'NKU_DIN_RAIL'});
 }
 
-function avrPanel(g,project,x,y,width,doors,labels){
+function avrPanel(g,project,x,y,width,doors,labels,caption,inside=false){
  const plateX=x+(width-600)/2,center=x+width/2;
+ // A separate 2→1 assembly uses disjoint door and backplate layers.
+ if(!caption||inside){
  for(let row=0;row<3;row++){
   addBlock(g,'MP_Mf_3M',plateX,y+row*150,{layer:'NKU_AVR_INTERNAL'});
   dinRail(g,plateX+84,y+75+row*150);
@@ -294,8 +296,10 @@ function avrPanel(g,project,x,y,width,doors,labels){
  devices('NSYTRAABV35',2,[84,141.5,196,341.5]);
  devices('PK-101-02',2,[93.5,117.5]);
  for(const [name,at] of [['MC1D09-38',151],['MAFN22',151],['SM3PWR2',205.5],['SM252',239.5],['SM3D',273.5],['SM3D',307.5]])devices(name,2,[at]);
- doors.push(()=>{
-  addBlock(g,width===700?'Door W700_9M':'Door W1200_10M',x,y,
+ }
+ const drawFace=(withDoor=true)=>{
+   if(caption&&inside)return;
+   if(withDoor)addBlock(g,width===700?'Door W700_9M':'Door W1200_10M',x,y,
    {state:width===700?'9M':'Door',sy:width===700?1:.9});
   const control=(name,at,offset)=>addBlock(g,name,center+at,y+offset,{layer:'NKU_AVR_FRONT'});
   for(const [i,name] of ['XB4BVM4','XB4BVM5','XB4BVM4','XB4BVM3','XB4BVM5','XB4BVM4','XB4BVM3','XB4BVM5','XB4BVM4','XB4BVM3'].entries())control(name,-117+i*35,105);
@@ -303,8 +307,10 @@ function avrPanel(g,project,x,y,width,doors,labels){
   control('XB4BD25',-190,105);
   control('XB4BD25',-190,165);
   control('HMISGU70',0,373);
- });
- labels.push([center,y+53,avrControllerName(project),27,'AVR_LABEL',null,true]);
+  };
+  doors.push(drawFace);
+  labels.push([center,y+(caption&&inside?300:53),caption?'АВР · '+caption:avrControllerName(project),27,'AVR_LABEL',null,true]);
+  return drawFace;
 }
 
 function nativeRows(installed,bottom){
@@ -376,7 +382,7 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
  const mainTop=top+100,mainBottom=top+2100;
  const incomer=c.role==='incoming'&&rows.length===1&&rows[0].acb&&c.width===700;
  const distributionFeeder=c.role==='feeder'&&Boolean(c.distributionSide);
- let startFill=mainTop,endFill=mainBottom,avrBounds;
+ let startFill=mainTop,endFill=mainBottom,avrBounds,drawAvr;
  if(c.width===700&&(!rows.length||rows[0].top>=mainTop+200)){
   const shape=trace(start,mainTop,700,400);
   if(shape.rows===2&&(!rows.length||rows[0].top>=mainTop+400)){
@@ -397,12 +403,14 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
    endFill-=200;
   }
  }
- if(avr&&c.sharedIncomers){
-  const y=mainTop+200+c.avrSlot*50;
-  avrPanel(g,project,start,y,c.width,doors,labels);
-  avrBounds=[y,y+sharedIncomerLayout.avrModules*50];
-  reserved.push(avrBounds);
-  reserved.sort((a,b)=>a[0]-b[0]);
+ if(avr&&(c.sharedIncomers||avr.columnId)){
+  const y=mainTop+200+(c.sharedIncomers?c.avrSlot:avr.slot)*50;
+  if(y>=startFill&&y+450<=endFill&&!reserved.some(([a,b])=>y+450>a&&y<b)){
+   drawAvr=avrPanel(g,project,start,y,c.width,doors,labels,avr.label,avr.inside);
+   avrBounds=[y,y+sharedIncomerLayout.avrModules*50];
+   reserved.push(avrBounds);
+   reserved.sort((a,b)=>a[0]-b[0]);
+  }
  }else if(avr){
   let at=startFill;
   for(const [from,to] of reserved){
@@ -424,11 +432,14 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
   }
  }
  if(incomerCutaway&&reserved.every(([from,to])=>from>=mainTop+200&&to<=mainBottom-200)){
-  addBlock(g,'Door W700_32M_2',start,mainTop+200);
+  if(!avr?.inside)addBlock(g,'Door W700_32M_2',start,mainTop+200);
   capDoor(g,start,mainBottom-200,'Bottom',trace);
   if(avrBounds){
-   const y=c.sharedIncomers?avrBounds[0]+373:mainTop+400;
-   addBlock(g,'HMISGU70',center,y,{layer:'NKU_AVR_FRONT'});
+   if(avr?.columnId)drawAvr(false);
+   else{
+    const y=c.sharedIncomers?avrBounds[0]+373:mainTop+400;
+    addBlock(g,'HMISGU70',center,y,{layer:'NKU_AVR_FRONT'});
+   }
   }
   return;
  }
@@ -459,6 +470,7 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
  const defaults=new Map();
  for(const d of project.devices){
   if(d.slot!==12||!isBreaker(d)||!acbAssembly(d))continue;
+  if(project.settings.scheme==='two-one'&&project.settings.avr&&d.role==='incoming')continue;
   if(d.frame==='ACB3'){
    const externalSide=d.role==='incoming'?d.supply:d.outlet;
    if(project.settings.avr&&d.role==='tie')defaults.set(d.id,1050);
@@ -515,7 +527,10 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
    }
    x+=width;
   }
-  const installed=poses.filter(p=>p.c.id===c.id),rows=nativeRows(installed,bottom-(c.sharedIncomers?100:0)),avr=c.id===avrColumn;
+  const installed=poses.filter(p=>p.c.id===c.id);
+  const individual=project.settings.scheme==='two-one'&&geometry.avrPanel?.columnId&&c.role==='incoming';
+  const rows=nativeRows(installed,bottom-(c.sharedIncomers||individual?100:0));
+  const avr=c.id===geometry.avrPanel?.columnId?{...geometry.avrPanel,inside:showAutomationInternal}:c.id===avrColumn;
   const cutaway=!avr&&c.width===700&&project.settings.form==='2b'&&c.role==='feeder'&&
    installed.length>0&&
    installed.every(({d})=>isModular(d)||catalogCcb(d))&&

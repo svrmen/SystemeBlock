@@ -1,5 +1,6 @@
 import {pmPlan} from './smart-pm.mjs';
 import {motorLabel} from './motor-chain.mjs';
+import {motorProduct} from './motor-catalog.mjs';
 import {sections} from './core.mjs';
 import {mountLabel} from './catalog.mjs';
 import {article,breakingCapacity} from './references.mjs';
@@ -159,6 +160,8 @@ function deviceRows(p) {
  const panels = new Map(p.columns.map((c,i)=>[c.id,i+1]));
  const meters=new Map(pmPlan(p).meters.map(m=>[m.deviceId,m]));
  const placeholder = ()=>'';
+ const motorSize=(d,part)=>{const a=part==='starter'?d.motorChain?.starter&&d.motorChain.softStarter:d.motorChain?.contactor;return a?[a.w,a.h,a.d].map(n=>String(n).replace('.',',')).join(' × '):'';};
+ const motorCurrent=(d,part)=>motorProduct(d,part)?.a??'';
  return [
   ['Номер панели / обозначение фидера',d=>`${panels.get(d.columnId)||'—'} / ${d.name}`],
   ['Тип выключателя',d=>modularReference(d)?.label??d.frame],
@@ -198,7 +201,11 @@ function deviceRows(p) {
   ['Аппарат перед автоматом',d=>d.upstream?`${d.upstreamFrame} · ${d.upstreamRating} А`:''],
   ...(p.devices.some(d=>d.role==='feeder'&&d.motorChain)?[
    ['Контактор',d=>d.role==='feeder'&&d.motorChain?[motorLabel(d,'contactor'),d.motorChain.contactor?.ref].filter(Boolean).join(' · '):''],
+   ['Номинальный ток контактора AC-3, А',d=>motorCurrent(d,'contactor')],
+   ['Габариты контактора Ш × В × Г, мм',d=>motorSize(d,'contactor')],
    ['Устройство плавного пуска',d=>d.role==='feeder'&&d.motorChain?.starter?[motorLabel(d,'starter'),d.motorChain.softStarter?.ref].filter(Boolean).join(' · '):''],
+   ['Номинальный ток УПП, А',d=>motorCurrent(d,'starter')],
+   ['Габариты УПП Ш × В × Г, мм',d=>motorSize(d,'starter')],
    ['Номер панели пусковой цепи',d=>d.role==='feeder'&&d.motorChain?panels.get(d.motorChain.columnId):''],
   ]:[]),
   ['Маркировка кабеля',placeholder],

@@ -351,3 +351,33 @@ form.smart-actions { align-items: end; }
 .nku-spec-group h3{margin:0 0 .85rem}
 .nku-spec-group h3::before{content:'';display:inline-block;width:.38rem;height:.94rem;margin-right:.65rem;background:#177b6f;border-radius:.2rem;vertical-align:-.05rem}
 .nku-spec-group .nku-spec-table small {display:block;margin-top:.3rem;min-width:175px}
+
+/* Keep the entire scene inside the remaining work area on notebook displays. */
+.scene-surface .scene-wrap{min-height:0;overflow:hidden}
+.scene-surface .loading,.scene-surface .scene-dimensions,.scene-surface .scene-label{pointer-events:none;max-width:calc(100% - 28px);line-height:1.3}
+.scene-surface .scene-dimensions{right:10px;bottom:8px;font-size:10px;padding:5px 8px}
+.scene-surface .loading{left:10px;top:8px;padding:5px 8px}
+.scene-surface .scene-label{left:10px;bottom:8px;padding:5px 8px}
+.workspace:has(.scene-surface) .toolbar .quick-settings .bus-position{flex-basis:auto}
+.workspace:has(.scene-surface) .toolbar .quick-settings #quickDepth{width:156px}
+.workspace:has(.scene-surface) .toolbar .quick-settings #quickService{width:148px}
+.workspace:has(.scene-surface) .toolbar>label{display:flex;align-items:center;gap:4px;white-space:nowrap}
+.workspace:has(.scene-surface) .toolbar input[type=checkbox]{width:auto;margin:0}
+.workspace:has(.scene-surface) .toolbar{gap:7px 10px;padding:10px}
+.workspace:has(.scene-surface) .toolbar button{font-size:12px;padding:8px}
+@media(max-height:840px){
+ .workspace:has(.scene-surface) .heading{padding-block:10px}
+ .workspace:has(.scene-surface) .heading h1{font-size:21px;margin-bottom:3px}
+ .workspace:has(.scene-surface) .toolbar{padding-block:7px;gap:6px 9px}
+ .workspace:has(.scene-surface) .toolbar .quick-settings{padding-top:6px}
+}
+@media(max-width:1610px){
+ .scene-surface .scene-label{display:none}
+ .workspace:has(.scene-surface) .toolbar{font-size:11px}
+}
+@media(max-height:670px),(max-width:940px){
+ .scene-surface .scene-dimensions{display:none}
+ .scene-surface .loading{font-size:10px}
+ .workspace:has(.scene-surface) .heading p{display:none}
+ .workspace:has(.scene-surface) .toolbar{max-height:175px;overflow:auto;flex-shrink:0}
+}

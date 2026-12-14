@@ -163,7 +163,7 @@ function frontView(g,p,model,devices,mode) {
  g.text(left,65,inside?'Внутренний вид':'Фасад',56,'TITLE');
  for (const c of p.columns) {
   const x=left+c.x,width=columnWidth(c);
-  g.text(x+width/2,top-74,columnLabel(p,c),36,'COLUMN_TEXT',c.id,true);
+  g.text(x+width/2,top-74,columnLabel(p,c)+(model.avrPanel?.columnId===c.id?' · АВР':''),36,'COLUMN_TEXT',c.id,true);
   g.rect(x,top,width,model.height,inside?'CABINET_INTERIOR':'CABINET_OUTLINE',c.id);
  }
  if (inside) projectedServices(g,p,model,top,false);
@@ -193,7 +193,18 @@ function frontView(g,p,model,devices,mode) {
    g.text(x+b.w/2,y+7,b.label,17,'APPARATUS_MARK',null,'right');
   }
   if (inside&&b.category==='avrRail') g.rect(x,y,b.w,b.h,'JAMB',id);
-  if (inside&&!b.motorMount&&b.category==='avrControl') g.rect(x,y,b.w,b.h,'DEVICE_CAP',id);
+  if (inside&&!b.motorMount&&b.category==='avrControl') {
+   const wide=b.avrRow===0;
+   g.rect(x,y,b.w,b.h,wide?'DEVICE':'MCB_CASE',id);
+   g.rect(x+2,y+14,b.w-4,6,'MCB_STRIPE',id);
+   if(wide){
+    g.rect(x+10,y+28,b.w-20,30,'SCREEN',id);
+    for(let i=0;i<4;i++)g.rect(x+9+i*18,y+69,11,7,'DEVICE_CAP',id);
+   }else{
+    g.rect(x+5,y+34,b.w-10,23,b.avrRow===2?'HANDLE_SOCKET':'DEVICE_CAP',id);
+    g.circle(x+b.w/2,y+76,4,'MCB_SCREW',id);
+   }
+  }
   if (!inside&&b.category==='door') {
    const layer=b.part==='main'?'DOOR_PANEL':'SERVICE_PANEL';
    g.rect(x,y,b.w,b.h,layer,id);
@@ -257,6 +268,17 @@ function frontView(g,p,model,devices,mode) {
    g.rect(cx-46,cy-42,92,84,'HIT',b.deviceId);
    g.text(cx+56,cy+10,p.devices.find(d=>d.id===b.deviceId)?.name,34,'APPARATUS_MARK',b.deviceId);
   }
+ }
+ // A single ATS remains addressable in both projections, including
+ // switchboards without a tie. A missing allocation is not a mounted PLC.
+ const screen=model.solids.find(b=>b.category==='avrDisplay'&&b.doorMounted);
+ if(screen){
+  const rail=model.solids.find(b=>b.category==='avrRail'&&b.id===screen.id&&b.avrRow===1);
+  const title=String(p.survey?.avrType??'').trim();
+  const controller=model.avrPanel?.label||(!title||title==='Systeme PLC'?'SystemePLC':title);
+  const label=inside?'АВР · '+controller:'АВР';
+  const y=inside&&rail?bottom-rail.y+75:bottom-screen.y;
+  g.text(left+screen.x,y,label,inside?Math.min(37,830/label.length):42,'APPARATUS_MARK',screen.id,true);
  }
  // Meter front is visible only on the closed view. Its projected
  // location does not make the PM an internal DIN rail component.

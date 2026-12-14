@@ -1,5 +1,6 @@
+import {buildSmartAvrProfile} from './smart-avr.mjs';
 import {withMotorSolids} from './motor-plate-view.mjs';
-import {motorOwner,motorProducts,motorIssues,restoreMotorColumns,assertMotorChains} from './motor-chain.mjs';
+import {motorOwner,motorProducts,motorIssues,restoreMotorColumns,assertMotorChains,syncMotorColumns,motorPlate,motorDropPlan} from './motor-chain.mjs';
 import {ccbConnectionSolids,ccbPhaseOffset,horizontalCcbPad} from './ccb-connections.mjs';
 import {ccbInputGroup,ccbGroupPose,ccbGroupRoutes,ccbEdgeLevels,ccbEdgeArrangement,
  sharedInputGroup,canShareCcb,isSmallSharedCcb} from './ccb-inputs.mjs';
@@ -53,7 +54,7 @@ export function planRisers(p){
  const group=ccbInputGroup(p);
  const compact=hasCompactCcbInputLayout(p,group);
  const first=new Map(p.columns.map(c=>[c.id,columnDevices(p,c)[0]]));
- const distribution=new Set(p.columns.filter(c=>c.role==='feeder'&&!motorOwner(p,c)&&!directAcbFeeder(p,c)).map(c=>c.id));
+ const distribution=new Set(p.columns.filter(c=>c.role==='feeder'&&(c.devices.length||!motorOwner(p,c))&&!directAcbFeeder(p,c)).map(c=>c.id));
  const mixed=new Map();
  for(const c of p.columns){
   if(c.role!=='feeder'||!c.mixedAcb1)continue;
@@ -249,6 +250,7 @@ export function applyEngineeringSettings(p,{repackSingle=false}={}){
  applyDeviceDefaults(p);
  p.settings.order??='center';
  if(p.settings.busPositionMode!=='manual')p.settings.mainPosition=p.settings.outgoing==='top'?'bottom':'top';
+ syncMotorColumns(p);
  if(needsSharedLayout(p))return autoLayout(p);
  if(overfilledModularRails(p))repackModularRails(p);
  // Preserve supported ACB1 combinations. Split other legacy mixtures.
@@ -321,7 +323,7 @@ export function setScheme(p,scheme){
 export function mainBus(p){return selectBus(p.settings.mainCurrent,p.settings,'main',p.settings.mainPackage);}
 export function normalizeColumns(p){let x=0;for(const c of p.columns){c.x=x;x+=columnWidth(c);}return x;}
 export function newColumn(p,role='feeder',section=1,width=700){return {id:'C'+p.next++,role,section,width,busLeft:role==='feeder'?200:0,busRight:role==='tie'?200:0,cableLeft:0,cable:role==='feeder'&&p.settings.service==='front'?400:0,devices:[],x:0,manualCurrent:null};}
-export function columnLabel(p,c){const owner=motorOwner(p,c);if(owner)return 'Пуск двигателя · '+owner.name;if(c.sharedIncomers)return p.settings.avr?'Вводы 1 и 2 · АВР':'Вводы 1 и 2';if(c.role==='incoming')return `Ввод ${p.columns.filter(x=>x.role==='incoming').indexOf(c)+1}`;if(c.role==='tie')return 'Секционная колонна';const n=p.columns.filter(x=>x.role==='feeder'&&x.section===c.section).indexOf(c)+1;return `Секция ${c.section} · отходящая ${n}`;}
+export function columnLabel(p,c){const owner=motorOwner(p,c);if(owner){const half=owner.motorChain.pairWith?' 2/2':p.devices.some(d=>d.motorChain?.pairWith===c.id)?' 1/2':'';return 'Пуск двигателя'+half+' · '+owner.name;}if(c.sharedIncomers)return p.settings.avr?'Вводы 1 и 2 · АВР':'Вводы 1 и 2';if(c.role==='incoming')return `Ввод ${p.columns.filter(x=>x.role==='incoming').indexOf(c)+1}`;if(c.role==='tie')return 'Секционная колонна';const n=p.columns.filter(x=>x.role==='feeder'&&x.section===c.section).indexOf(c)+1;return `Секция ${c.section} · отходящая ${n}`;}
 export function columnDevices(p,c){return c.devices.map(id=>p.devices.find(d=>d.id===id)).filter(Boolean);}
 export function columnDemand(p,c){if(c.sharedIncomers||c.integratedIncomer)return Number(p.settings.mainCurrent);const total=columnDevices(p,c).reduce((s,d)=>s+Number(d.rating),0);return c.role==='feeder'&&!directAcbFeeder(p,c)?Math.min(total,Number(p.settings.mainCurrent),2500):c.manualCurrent??total;}
 export function verticalBus(p,c){return selectBus(columnDemand(p,c),p.settings,'vertical');}
@@ -464,7 +466,7 @@ function placeSharedIncomers(p,inputs){
   c.avrSlot=slot;
   slot+=sharedIncomerLayout.avrModules;
  }
- const candidates=p.devices.filter(d=>d.role==='feeder'&&d.section===1&&canShareCcb(d));
+ const candidates=p.devices.filter(d=>d.role==='feeder'&&d.section===1&&!d.motorChain?.integrated&&canShareCcb(d));
  const first=candidates[0];
  if(first){
   const vertical=p.settings.form==='2b'&&isSmallSharedCcb(first);
@@ -503,6 +505,7 @@ function placeSingleIncomer(p,repack){
   const candidates=current?[current,...p.columns.filter(c=>c!==current).reverse()]:[...p.columns].reverse();
   for(const c of candidates){
    const others=columnDevices(p,c).filter(x=>x.id!==d.id);
+   if(motorOwner(p,c))continue;
    const plan=incomingRow(p,d,c,others,{current:c===current,repack});
    if(!plan)continue;
    const {slot,shift}=plan;
@@ -543,7 +546,7 @@ export function autoLayout(p){
  applyEngineeringSettings(p);
  const by=(role,s)=>p.devices.filter(d=>d.role===role&&(s===undefined||d.section===s));
  const inputs=s=>by('incoming',s).map(d=>{const c=newColumn(p,'incoming',s,d.frame==='ACB3'?1200:700);c.devices=[d.id];placeRows(p,c);d.slot=12;return c});
- const feeders=s=>{const cs=[];for(const d of by('feeder',s).filter(device=>!device.columnId)){let c=cs.find(candidate=>fits(p,candidate,d));if(!c){c=newColumn(p,'feeder',s,d.frame==='ACB3'?1200:700);cs.push(c)}c.devices.push(d.id);placeRows(p,c);if(d.frame.startsWith('ACB'))d.slot=12;}return cs};
+ const feeders=s=>{const cs=[];for(const d of by('feeder',s).filter(device=>!device.columnId&&!device.motorChain?.integrated)){let c=cs.find(candidate=>fits(p,candidate,d));if(!c){c=newColumn(p,'feeder',s,d.frame==='ACB3'?1200:700);cs.push(c)}c.devices.push(d.id);placeRows(p,c);if(d.frame.startsWith('ACB'))d.slot=12;}return cs};
  const shared=sharedInputGroup(p,mainBus(p));
  const a=shared?[placeSharedIncomers(p,shared)]:inputs(1),b=sections(p).length===2?inputs(2):[],f1=feeders(1),f2=sections(p).length===2?feeders(2):[];
  const ties=!compact&&sections(p).length===2?by('tie').map(d=>{const c=newColumn(p,'tie',1,d.frame==='ACB3'?1200:700);c.devices=[d.id];placeRows(p,c);d.slot=12;return c}):[];
@@ -573,7 +576,12 @@ export function setInputSource(project,id,settings){
  if(move&&project.columns.length)autoLayout(project);
  return device;
 }
-export function removeDevice(p,id){p.devices=p.devices.filter(d=>d.id!==id);p.columns.forEach(c=>c.devices=c.devices.filter(x=>x!==id));}
+export function removeDevice(p,id){
+ const panel=p.devices.find(d=>d.id===id)?.motorChain?.columnId;
+ p.devices=p.devices.filter(d=>d.id!==id);
+ p.columns.forEach(c=>c.devices=c.devices.filter(x=>x!==id));
+ if(panel)for(const d of p.devices)if(d.motorChain?.pairWith===panel)delete d.motorChain.pairWith;
+}
 export function removeColumn(p,id){
  const c=p.columns.find(c=>c.id===id);
  if(!c)return p;
@@ -622,7 +630,15 @@ export function deviceMovePlan(p,id,columnId,slot){
  return checkMountingPosition(p,d,c,slot,[d]);
 }
 function checkMountingPosition(p,d,c,slot,members,plate=false){
- if(motorOwner(p,c))throw Error('Колонна занята монтажной платой пуска двигателя.');
+ const owner=motorOwner(p,c);
+ if(members.some(x=>x.motorChain?.integrated))
+  throw Error('Выключатель установлен со стороны шин. Для переноса откройте «Пуск двигателя» → «Колонна для монтажной платы».');
+ if(owner){
+  if(owner.id!==d.id)throw Error('Плата подключена к '+owner.name+'. Перенесите '+owner.name+' или выберите свободную раму для '+d.name+'.');
+  if(members.length!==1)throw Error('Перетащите отдельно '+d.name+', без общей монтажной платы.');
+  const motorRow=motorDropPlan(p,d,c);
+  return {d,c,s:motorRow.slot,lane:0,members,plate,motorRow};
+ }
  const others=columnDevices(p,c).filter(x=>!members.includes(x));
  const all=[...others,...members],sameSection=c.role==='feeder'&&all.every(member=>member.section===c.section);
  const mixed=sameSection&&mixedAcb1Feeder(all),stacked=sameSection&&stackedAcb1Feeder(all);
@@ -674,6 +690,150 @@ function checkMountingPosition(p,d,c,slot,members,plate=false){
  while(occupied.has(lane))lane++;
  return {d,c,s,lane,members,integrated,plate,mixed};
 }
+
+// A manual inter-panel drop is not an invitation to repack the rest of the board.
+// Keep the two incoming electrical identities, rotate only for the approved
+// shared layout, and reserve the complete AVR envelope before proposing a row.
+function sharedInputDrop(p,d,c,slot){
+ const origin=p.columns.find(x=>x.id===d.columnId);
+ const fail=error=>({d,c,s:slot,error});
+ const other=columnDevices(p,c).find(x=>x.role==='incoming');
+ if(p.settings.scheme!=='two-one'||!other||d.section!==1||other.section!==1||c.section!==1||origin?.section!==1)
+  return fail('Совместить можно два ввода одной секции. Перенос между электрическими секциями не меняет схему.');
+ if(origin.role!=='incoming'||c.devices.length!==1||origin.devices.length!==1||
+    c.devices[0]!==other.id||origin.devices[0]!==d.id||other.id===d.id||other.columnId!==c.id||
+    [c,origin].some(x=>x.width!==sharedIncomerLayout.frameWidth||x.sharedIncomers||x.integratedIncomer||motorOwner(p,x)))
+  return fail('Нужны две вводные рамы 700 мм, по одному автомату в каждой.');
+ const bays={busLeft:sharedIncomerLayout.busWidth,busRight:0,cableLeft:0,cable:p.settings.service==='rear'?0:sharedIncomerLayout.cableWidth};
+ if([c,origin].some(x=>Object.entries(x.compartments??{}).some(([k,v])=>k in bays&&v!==bays[k])))
+  return fail('Отсеки заданы вручную. Для общей вводной рамы переключите отсеки в режим «Авто».');
+ const devices=[other,d];
+ if(devices.some(q=>!/^CCB(100|160|250|400|630)$/.test(q.frame)||q.kind!=='breaker'))
+  return fail('Общая вводная рама рассчитана на два автоматических выключателя CCB100–630. Для воздушного выключателя нужна своя рама.');
+ if(devices.some(q=>q.customSize||q.upstream))
+  return fail('Для общей рамы нужны штатные габариты CCB без аппарата перед вводом.');
+ if(devices.some(q=>q.inputLink&&q.inputLink!=='cable'))
+  return fail('Для общей рамы оба ввода должны быть кабельными. Ввод шинопроводом остаётся в своей раме.');
+ const bus=mainBus(p);
+ if(bus?.rows!==sharedIncomerLayout.mainBusRows)
+  return fail('Общая рама двух вводов рассчитана на однорядные главные шины.');
+ const next=devices.map(q=>({...q,orientation:'horizontal',mount:q.mount==='drawout'?'fixed':q.mount}));
+ const inputs=sharedInputGroup({settings:{...p.settings,incomerAssembly:'auto'},devices:p.devices.map(q=>next.find(x=>x.id===q.id)??q)},bus);
+ if(!inputs)return fail('Установите два CCB стационарного или втычного исполнения с кабельным вводом.');
+ const heights=next.map(q=>moduleRule(q,p.settings.form).m);
+ const reserve=p.settings.avr?sharedIncomerLayout.avrModules:0;
+ const limit=MOUNTING_MODULES-reserve;
+ const [fixed,moving]=heights;
+ const refit=next.filter((q,i)=>devices[i].mount!==q.mount).map(q=>q.id);
+ const rotate=next.filter((q,i)=>devices[i].orientation!==q.orientation).map(q=>q.id);
+ if(!Number.isFinite(slot)||fixed+moving>limit)return fail('Недостаточно места для двух вводов и панели АВР.');
+ // Preserve the host position whenever possible. A tie goes below the host.
+ const desired=Math.max(0,Math.min(limit-moving,Math.round(slot)));
+ const host=Math.max(0,Math.min(limit-fixed,Math.round(other.slot)));
+ const candidates=[];
+ for(let a=0;a+fixed<=limit;a++){
+  const up=Math.min(desired,a-moving),down=Math.max(desired,a+fixed);
+  for(const s of [down,up])if(s>=0&&s+moving<=limit)candidates.push({a,s});
+ }
+ candidates.sort((x,y)=>Math.abs(x.a-host)-Math.abs(y.a-host)||Math.abs(x.s-desired)-Math.abs(y.s-desired));
+ if(!candidates.length)return fail('Не удалось разместить обе монтажные платы без перекрытий.');
+ const {a,s}=candidates[0];
+ return {d,c,s,slot,join:{other:other.id,hostSlot:a,source:origin.id,refit,rotate,avrSlot:reserve?Math.max(a+fixed,s+moving):null}};
+}
+function placeInputDrop(p,drop){
+ const {d,c,s,join}=drop;
+ const target=p.columns.find(x=>x.id===c.id);
+ const host=p.devices.find(x=>x.id===join.other),moving=p.devices.find(x=>x.id===d.id);
+ for(const q of [host,moving]){
+  if(join.refit.includes(q.id))q.mount='fixed';
+  Object.assign(q,{columnId:target.id,lane:0,slot:q===host?join.hostSlot:s,orientation:'horizontal'});
+ }
+ target.sharedIncomers=true;
+ target.devices=[host,moving].sort((a,b)=>a.slot-b.slot).map(q=>q.id);
+ if(join.avrSlot!==null)target.avrSlot=join.avrSlot;else delete target.avrSlot;
+ p.settings.incomerAssembly='auto';
+ p.columns=p.columns.filter(x=>x.id!==join.source);
+ for(const e of p.smartExtras??[])if(e.panelId===join.source)e.panelId=target.id;
+ if(needsSharedLayout(p))throw Error('Размещение изменилось. Повторите перенос.');
+ planRisers(p);
+}
+
+// A draw-out set is a real BOM change, not a graphics option. Compare exact
+// per-device components using stable IDs (display names can be identical).
+export function reviewDeviceDrop(p,drop){
+ if(drop?.error)throw Error(drop.error);
+ if(!drop?.join)return '';
+ const {join}=drop,next=clone(p);
+ placeInputDrop(next,drop);
+ const beforeUnplaced=new Set(ifmPlacement(p).unplaced.map(q=>q.id));
+ if(ifmPlacement(next).unplaced.some(q=>!beforeUnplaced.has(q.id)))
+  throw Error('Для общей рамы не остаётся места под рейку IFM.');
+ const prompts=[];
+ if(join.refit.length){
+  const before=equipmentRows(clone(p)),after=equipmentRows(next);
+  const items=(rows,id)=>rows.filter(r=>r.positionId===id);
+  for(const id of join.refit){
+   const q=p.devices.find(x=>x.id===id),adjusted=next.devices.find(x=>x.id===id);
+   const from=article(q),to=article(adjusted),old=items(before,id),replacement=items(after,id);
+   const invalid=()=>{throw Error(q.name+': не удалось подтвердить замену выдвижного комплекта. Проверьте исполнение и артикул в карточке ввода.');};
+   if(!from?.code||!to?.code||from.code!==to.code||to.baseMount!=='fixed'||q.article&&q.article!==from.code||
+      q.mount!=='drawout'||adjusted.mount!=='fixed'||old[0]?.ref!==from.code||replacement[0]?.ref!==to.code||
+      [...old,...replacement].some(x=>!x.ref||x.ref==='Уточнить'||!Number.isFinite(x.qty)))invalid();
+   const removed=old.filter(x=>/^SPC-(DOK|A9PF-|A9PM-|A9PS-)/.test(x.ref));
+   if(removed.some(r=>r.orderConfirmed===false)||removed.filter(r=>r.ref.startsWith('SPC-DOK')&&r.qty===1).length!==1)invalid();
+   const key=rows=>JSON.stringify(rows.map(r=>[r.ref,r.qty,r.unit,r.orderConfirmed]).sort());
+   // ULP routing is recalculated from actual positions. Never turn its
+   // provisional cable length into a confirmed purchase part.
+   const cord=r=>/^SPC-CCBCORD-(0\.35|1\.3|3)$/.test(r.ref);
+   const fromCord=old.filter(cord),toCord=replacement.filter(cord);
+   if(fromCord.length!==toCord.length||fromCord.length>1||fromCord.concat(toCord).some(r=>r.qty!==1))invalid();
+   if(key(old.filter(r=>!removed.includes(r)&&!cord(r)))!==key(replacement.filter(r=>!cord(r))))invalid();
+   if(fromCord[0]?.ref!==toCord[0]?.ref)prompts.push(q.name+' ['+id+'] · ULP по новой трассе: '+fromCord[0].ref+' → '+toCord[0].ref+' (расчётная длина).');
+   prompts.push(q.name+' ['+id+'] · '+q.rating+' А, '+q.poles+'P\n'+
+    'Выдвижной '+from.code+' → стационарный '+to.code+'.\n'+
+    'Снять из комплектации: '+removed.map(r=>r.ref+' × '+r.qty).join(', ')+'.');
+  }
+ }
+ if(join.rotate.length)prompts.push('Повернуть горизонтально: '+join.rotate.map(id=>p.devices.find(q=>q.id===id).name+' ['+id+']').join(', ')+'.');
+ if(!prompts.length)return '';
+ return ['Объединить два ввода в одной раме 700 мм?',...prompts,
+  'Номиналы, расцепители и отключающая способность сохранятся. Отмена оставит обе рамы без изменений.'].join('\n\n');
+}
+
+// Strict slot setters remain strict. Only pointer transfers to another panel
+// can snap to a neighbouring free row, using the very same placement validator.
+export function deviceDragPlan(p,d,c,slot,plate=false,{snap=true}={}){
+ if(!d||!c)return {d,c,s:slot,error:'Сначала выберите аппарат и колонну для переноса.'};
+ const cross=d.columnId!==c.id;
+ if(cross&&d.role==='incoming'&&c.role==='incoming'&&c.devices.length)
+  return sharedInputDrop(p,d,c,slot);
+ const checked=s=>{
+  try{return plate?mountingPlateMovePlan(p,d.id,c.id,s):deviceMovePlan(p,d.id,c.id,s);}
+  catch(e){return {d,c,s,error:e.message};}
+ };
+ const initial=plate||!snap?checked(slot):deviceDropPlan(p,d,c,slot);
+ if(!initial.error||!snap||!cross||d.role!=='feeder'||d.section!==c.section||
+   !Number.isFinite(slot)||d.motorChain?.integrated||motorOwner(p,c)||c.role!=='feeder'&&!c.sharedIncomers)return initial;
+ const rows=Array.from({length:MOUNTING_MODULES},(_,i)=>i);
+ rows.sort((a,b)=>Math.abs(a-slot)-Math.abs(b-slot)||b-a);
+ for(const s of rows){
+  const result=checked(s);
+  if(!result.error)return result;
+ }
+ return initial;
+}
+export function commitDeviceDrop(p,drop,approval=''){
+ if(drop.error)throw Error(drop.error);
+ if(!drop.join)return (drop.plate?moveMountingPlate:moveDevice)(p,drop.d.id,drop.c.id,drop.s);
+ const d=p.devices.find(q=>q.id===drop.d.id),c=p.columns.find(x=>x.id===drop.c.id);
+ if(!d||!c)throw Error('Состав вводов изменился. Повторите перенос.');
+ const current=sharedInputDrop(p,d,c,drop.slot);
+ if(current.error||current.s!==drop.s||JSON.stringify(current.join)!==JSON.stringify(drop.join))
+  throw Error(current.error||'Размещение изменилось. Повторите перенос.');
+ if(reviewDeviceDrop(p,current)!==approval)throw Error('Подтвердите изменение исполнения вводов.');
+ placeInputDrop(p,current);
+}
+
 export function deviceDropPlan(p,d,c,slot){
  const rule=moduleRule(d,p.settings.form),slots=new Set();
  if(rule.capacity>1||isModular(d)){
@@ -706,7 +866,12 @@ export function mountingPlateMovePlan(p,id,columnId,slot){
 export function moveMountingPlate(p,id,columnId,slot){
  commitMountingPosition(p,mountingPlateMovePlan(p,id,columnId,slot));
 }
-function commitMountingPosition(p,{d,c,s,lane,members,integrated,plate,mixed}){
+function commitMountingPosition(p,{d,c,s,lane,members,integrated,plate,mixed,motorRow}){
+ if(motorRow){
+  d.motorChain.integrated=true;
+  syncMotorColumns(p);planRisers(p);normalizeColumns(p);
+  return;
+ }
  const source=p.columns.find(x=>x.id===d.columnId);
  if(source!==c){
   for(const column of [source,c]){
@@ -732,6 +897,7 @@ function commitMountingPosition(p,{d,c,s,lane,members,integrated,plate,mixed}){
  }
 }
 export function repositionEditedDevice(p,d,before){
+ if(d.motorChain?.integrated)return applyEngineeringSettings(p);
  const current=p.columns.find(c=>c.id===before.columnId);
  if(!current)return;
  if(current.sharedIncomers&&d.role==='incoming'||before.role!==d.role||before.section!==d.section||d.role==='tie'||
@@ -743,7 +909,7 @@ export function repositionEditedDevice(p,d,before){
  const candidates=[current,...p.columns.filter(c=>c!==current&&c.role==='feeder'&&c.section===d.section)];
  const slots=Array.from({length:MOUNTING_MODULES},(_,i)=>i).sort((a,b)=>Math.abs(a-before.slot)-Math.abs(b-before.slot));
  for(const c of candidates){
-  if(c.sharedIncomers||d.frame==='ACB3'&&c.width<1200)continue;
+  if(motorOwner(p,c)||c.sharedIncomers||d.frame==='ACB3'&&c.width<1200)continue;
   const others=columnDevices(p,c).filter(x=>x.id!==d.id);
   const members=[...others,d];
   if(!acceptsDevice(c,d,others)&&!(c.role==='feeder'&&c.section===d.section&&
@@ -854,7 +1020,7 @@ export function placements(p){
      railX+=span;
      continue;
     }
-    const x=rule.capacity>1&&d.id!==c.integratedIncomer?left+100+size[0]/2+d.lane*size[0]:left+c.width*(index+.5)/row.length;
+    const x=rule.capacity>1&&!d.motorChain?.integrated&&d.id!==c.integratedIncomer?left+100+size[0]/2+d.lane*size[0]:left+c.width*(index+.5)/row.length;
     const z=p.settings.form==='2b'?COMMON_FACE_DEPTH-faceDepth({z:0,frame:d.frame,poles:d.poles,dep:size[2]}):180;
     result.push({d,c,size,x,y,z,slotHeight,rule,...ccbGroupPose(p,d,c)});
    }
@@ -862,7 +1028,43 @@ export function placements(p){
  }
  return result;
 }
-export function ifmPlacement(p){
+// Two independent incomers feeding one section have no tie cubicle.
+// Resolve one nine-module assembly, never a third breaker or a second PLC.
+// Recompute on move/load so no cached slot can cover an apparatus or an IFM.
+export function separateAvrPlan(p){
+ if(!p.settings.avr||p.settings.scheme!=='two-one'||p.columns.some(c=>c.sharedIncomers))return null;
+ const inputs=p.devices.filter(d=>d.role==='incoming');
+ const hosts=inputs.map(d=>p.columns.find(c=>c.id===d.columnId&&c.devices.includes(d.id)&&c.role==='incoming'));
+ if(inputs.length!==2||hosts.some(c=>!c)||hosts[0]===hosts[1])return {reason:'АВР: разместите оба вводных аппарата.'};
+ const profile=buildSmartAvrProfile(p),chosen=profile.controller;
+ const manual=profile.enabled&&(profile.controllers.length||(p.settings.smartAvrController??'auto')!=='auto');
+ if(manual&&!chosen.panelId)return {reason:'АВР: назначьте одному контроллеру вводную колонну.'};
+ const modules=sharedIncomerLayout.avrModules;
+ const reserve=mainBus(p)?.rows>1?4:0;
+ const options=manual?hosts.filter(c=>c.id===chosen.panelId):hosts.slice().reverse();
+ const value=String(p.survey?.avrType??'').trim();
+ const label=chosen.panelId?chosen.label:(!value||value==='Systeme PLC'?'SystemePLC':value);
+ for(const c of options){
+  if(c.width<sharedIncomerLayout.frameWidth||motorOwner(p,c))continue;
+  const occupied=columnDevices(p,c).map(d=>{
+   const rule=moduleRule(d,p.settings.form),h=rule.m*50,body=deviceSize(d)[1];
+   const pad=Math.ceil(Math.max(0,body+(rule.capacity>1?160:0)-h)/100);
+   const upper=d.upstream?Math.max(pad,Math.ceil((body/2+125-h/2)/50)):pad;
+   return [d.slot-upper,d.slot+rule.m+pad];
+  });
+  const free=[];
+  for(let slot=reserve;slot+modules<=MOUNTING_MODULES-reserve;slot++){
+   if(occupied.every(([a,b])=>slot+modules<=a||slot>=b))free.push(slot);
+  }
+  if(!free.length)continue;
+  // Prefer the side opposite the cable entry for vertical incomers.
+  const input=inputs[hosts.indexOf(c)],above=input.orientation==='vertical'&&input.supply==='top';
+  const slot=(above?free.find(s=>s>=input.slot):undefined)??free[0];
+  return {columnId:c.id,slot,modules,label};
+ }
+ return {reason:'АВР не размещён: освободите 9М (450 мм) подряд в одной вводной колонне.'};
+}
+export function ifmPlacement(p,avrPanel=separateAvrPlan(p)){
  const enabled=p.devices.filter(d=>hasIfmSelection(d,p)),rows=[],unplaced=[];
  if(!enabled.length)return {rows,unplaced};
  const {rowModules,rowCapacity}=ifmLayout,lowest=MOUNTING_MODULES-rowModules;
@@ -876,6 +1078,7 @@ export function ifmPlacement(p){
    return [d.slot-gap,end+gap];
   });
   if(c.sharedIncomers&&Number.isInteger(c.avrSlot))intervals.push([c.avrSlot,c.avrSlot+sharedIncomerLayout.avrModules]);
+  if(c.id===avrPanel?.columnId)intervals.push([avrPanel.slot,avrPanel.slot+avrPanel.modules]);
   occupied.set(c,intervals);
  }
  for(const d of enabled){
@@ -935,7 +1138,7 @@ for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)c
   const plateZ=Math.max(...mountPoses.filter(q=>q.c.id===c.id&&q.y===y).map(q=>q.z+(q.d.frame==='CCB250'&&q.d.poles===3?124.85:q.size[2])/2))+1.5;
   if(!plateRows.has(key)){plateRows.add(key);if(rule.capacity>1){const center=mainFrameX(c)+c.width/2;box('plate',d.id,center,y,plateZ,c.width-70,size[1]+30,3);for(const side of [-1,1])box('plate',d.id,center+side*(c.width/2-70),y,plateZ,70,size[1]+160,3);}else box('plate',d.id,mainFrameX(c)+c.width/2,y,plateZ,c.width-70,d.orientation==='horizontal'?slotHeight:slotHeight-8,3);}if(plateZ-1.5-rear>.01)for(const side of [-1,1])box('plate',d.id,x+side*size[0]*.3,y,(rear+plateZ-1.5)/2,12,size[1]*.6,plateZ-1.5-rear,{mountSpacer:true});box('device',d.id,x,y,z,...size,{frame:d.frame,poles:d.poles,orientation:d.orientation,role:d.role,mount:d.mount});if(d.upstream)box('upstream',d.id,x,y+size[1]/2+75,z,150,100,100);
  }
- const communications=ifmPlacement(p);
+ const avrPanel=separateAvrPlan(p),communications=ifmPlacement(p,avrPanel);
  for(const {c,slot,devices} of communications.rows){
   const center=mainFrameX(c)+c.width/2,y=1900-(slot+ifmLayout.rowModules/2)*50;
   box('plate',c.id,center,y,281.5,DIN_PLATE_WIDTH,DIN_PLATE_HEIGHT,3,{communication:true});
@@ -965,7 +1168,7 @@ for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)c
   box('cable',d.id,(pad.x+exitX)/2,turn,back,Math.abs(pad.x-exitX),18,18,{columnId:c.id});
   box('cable',d.id,exitX,(turn+end)/2,back,18,Math.abs(turn-end),18,{columnId:c.id});
  };
- for(const pos of mountPoses){const {d,c,x,y,size}=pos,top=d.role==='incoming'?d.supply==='top':d.outlet==='top';if(d.role==='tie')continue;
+ for(const pos of mountPoses){const {d,c,x,y,size}=pos,top=d.role==='incoming'?d.supply==='top':d.outlet==='top';if(d.role==='tie'||d.motorChain?.integrated)continue;
  const din=isModular(d),pitch=din?polePitch(d):28,lead=din?8:18;
  const end=top?2250:80,terminal=(din||d.role==='incoming'||d.frame.startsWith('ACB'))?y+(top?size[1]/2:-size[1]/2):y;
  for(let phase=0;phase<d.poles;phase++){const xx=x+(phase-(d.poles-1)/2)*pitch;
@@ -999,17 +1202,20 @@ for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)c
  }
  if(p.settings.avr){
   const group=ccbInputGroup(p),shared=p.columns.find(c=>c.sharedIncomers);
-  const c=shared??(group?p.columns.find(c=>c.devices.includes(group.second.id)):p.columns.find(c=>c.role==='tie'));
+  const c=avrPanel?p.columns.find(c=>c.id===avrPanel.columnId):shared??(group?p.columns.find(c=>c.devices.includes(group.second.id)):p.columns.find(c=>c.role==='tie'));
   if(c){
    const avrStart=solids.length,x=mainFrameX(c)+c.width/2;
-   const shift=shared?1900-(shared.avrSlot+sharedIncomerLayout.avrModules/2)*50-1730:0;
-   box('avrDisplay',c.id,x,1660+shift,-12,240,150,18,{doorMounted:true});
-   for(let i=0;i<8;i++)box(i%3===0?'avrRed':i%3===1?'avrGreen':'avrSwitch',c.id,x-175+i*50,1830+shift,-12,24,24,18,{doorMounted:true});
+   const slot=shared?.avrSlot??avrPanel?.slot;
+   const shift=Number.isInteger(slot)?1900-(slot+sharedIncomerLayout.avrModules/2)*50-1730:0;
+   const door=solids.find(b=>b.category==='door'&&b.part==='main'&&b.id===c.id&&Math.abs(b.y-(1730+shift))<b.h/2);
+   const face={doorMounted:true,...(door&&!group?{doorY:door.y+100}:{})};
+   box('avrDisplay',c.id,x,1660+shift,-12,240,150,18,face);
+   for(let i=0;i<8;i++)box(i%3===0?'avrRed':i%3===1?'avrGreen':'avrSwitch',c.id,x-175+i*50,1830+shift,-12,24,24,18,face);
    for(let row=0;row<3;row++){
     const y=1580+row*150+shift;
-    box('plate',c.id,x,y,340,c.width-90,120,3);
-    box('avrRail',c.id,x,y,290,c.width-130,25,15);
-    for(let i=0;i<(row===0?4:12);i++)box('avrControl',c.id,x-220+i*(row===0?105:36),y,260,row===0?85:28,90,45);
+    box('plate',c.id,x,y,340,c.width-90,120,3,{avrRow:row});
+    box('avrRail',c.id,x,y,290,c.width-130,25,15,{avrRow:row});
+    for(let i=0;i<(row===0?4:12);i++)box('avrControl',c.id,x-220+i*(row===0?105:36),y,260,row===0?85:28,90,45,{avrRow:row,avrIndex:i});
    }
    if(group){
     const parts=solids.slice(avrStart);
@@ -1206,7 +1412,7 @@ for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)c
    addPath(id,points,selectBus(d.rating,p.settings)||bus,'connection',{section:c.section,poles:d.poles,review:true,toShaft:true});
   }
  }
- for(const b of solids)if(b.category!=='plinth')b.y+=100;for(const r of routes)r.points=r.points.map(([x,y])=>[x,y+100]);return {solids,routes,communications,width:normalizeColumns(p),height:2300,frameHeight:2200,plinthHeight:100,depth:D};
+ for(const b of solids)if(b.category!=='plinth')b.y+=100;for(const r of routes)r.points=r.points.map(([x,y])=>[x,y+100]);return {solids,routes,communications,avrPanel,width:normalizeColumns(p),height:2300,frameHeight:2200,plinthHeight:100,depth:D};
 }
 export function buildCabinetView(p,model=buildGeometry(p),{reviewBranches=false,reviewFeederCables=false}={}){
  const feeders=new Set(p.devices.filter(d=>d.role==='feeder').map(d=>d.id));
@@ -1216,8 +1422,9 @@ export function buildCabinetView(p,model=buildGeometry(p),{reviewBranches=false,
   routes:model.routes.filter(r=>!hiddenFeeder(r)),
  });
 }
-export function issues(p){const a=planRisers(p).problems;for(const s of sections(p)){const n=p.devices.filter(d=>d.role==='incoming'&&d.section===s).length;if(n!==requiredInputs(p,s))a.push(`Секция ${s}: нужно ${requiredInputs(p,s)} вводных аппарата, добавлено ${n}`)}if(sections(p).length===2&&p.devices.filter(d=>d.role==='tie').length!==1)a.push('Добавьте один секционный аппарат');const bus=mainBus(p);if(!bus||!bus.adequate)a.push('Пакет главных шин не обеспечивает заданный ток при выбранной температуре/IP');for(const d of p.devices){a.push(...deviceIssues(d).map(s=>d.name+': '+s));if(!d.columnId)a.push(d.name+': не размещён');if(d.upstream)a.push(d.name+': монтаж аппарата перед автоматом и разделение требуют проверки');}for(const c of p.columns){if(!motorOwner(p,c)&&(c.sharedIncomers||c.role==='feeder'&&!directAcbFeeder(p,c))&&!verticalBus(p,c))a.push(c.id+': ток превышает таблицу вертикальных шин');if(columnDevices(p,c).some(d=>d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))a.push(c.id+': превышена монтажная высота')}
+export function issues(p){const a=planRisers(p).problems;for(const s of sections(p)){const n=p.devices.filter(d=>d.role==='incoming'&&d.section===s).length;if(n!==requiredInputs(p,s))a.push(`Секция ${s}: нужно ${requiredInputs(p,s)} вводных аппарата, добавлено ${n}`)}if(sections(p).length===2&&p.devices.filter(d=>d.role==='tie').length!==1)a.push('Добавьте один секционный аппарат');const bus=mainBus(p);if(!bus||!bus.adequate)a.push('Пакет главных шин не обеспечивает заданный ток при выбранной температуре/IP');for(const d of p.devices){a.push(...deviceIssues(d).map(s=>d.name+': '+s));if(!d.columnId)a.push(d.name+': не размещён');if(d.upstream)a.push(d.name+': монтаж аппарата перед автоматом и разделение требуют проверки');}for(const c of p.columns){if((c.devices.length||!motorOwner(p,c))&&(c.sharedIncomers||c.role==='feeder'&&!directAcbFeeder(p,c))&&!verticalBus(p,c))a.push(c.id+': ток превышает таблицу вертикальных шин');if(columnDevices(p,c).some(d=>d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))a.push(c.id+': превышена монтажная высота')}
  a.push(...motorIssues(p));
+ const avrIssue=separateAvrPlan(p)?.reason;if(avrIssue)a.push(avrIssue);
  for(const d of ifmPlacement(p).unplaced)a.push(d.name+' · IFM: нет места на отдельной DIN-рейке в этой секции.');
  if(p.settings.mainPosition==='bottom')a.push('Нижние главные шины: нужны дополнительные перегородки 2b; проверить нагрев аппаратов выше шин (B-8)');a.push('Стойкость при КЗ и комплект шинодержателей проверяются отдельно от токового подбора');a.push('Маршруты подключения к выводам аппаратов требуют монтажной привязки; отходящие перемычки и PE ещё не рассчитаны');return a;}
 function equipmentRows(p) {
@@ -1289,7 +1496,7 @@ function equipmentRows(p) {
   if (hasIfmSelection(d,p)) {
    addAccessory('SPC-CM-01-06','IFM, ULP → Modbus',1,'шт','CCB 2026, PDF 20–23');
    if(usesSmartBscm(p,d))addAccessory('SPC-BSCM','BSCM',1,'шт','Занимает места OF/SDE: проверить конфликт');
-   const cable=selectUlpCord(poses.get(d.id),ifmSlots.get(d.id),d.ulpLengthM);
+   const cable=selectUlpCord(poses.get(d.id),ifmSlots.get(d.id));
    addAccessory(cable.code,cable.code?'CCB cord · '+cable.length+' м':'Кабель ULP · длина не подобрана',1,'шт',cable.source??cable.blocked,
     cable.code&&cable.orderConfirmed===false?{orderConfirmed:false}:{});
    ulpTerms.push(position);
@@ -1348,7 +1555,8 @@ export function bom(p,kind){
   }
   for(const [label,qty] of compartments)add('',c.id+' · '+label,qty,'шт','SystemeBlock, стр.19');
   if(p.settings.depth===1000)add('',c.id+' · заднее расширение 400 мм',1,'компл','SystemeBlock, стр.23');
-  if(motorOwner(p,c))add('',c.id+' · монтажная плата пуска двигателя '+(c.width-100)+' × 1600 мм',1,'шт','Габаритная компоновка');
+  const starterPlate=motorPlate(p,c)[0]?.plate;
+  if(starterPlate)add('',c.id+' · монтажная плата пуска двигателя '+starterPlate.w+' × '+starterPlate.h+' мм',1,'шт','Габаритная компоновка');
   const seen=new Set();
   for(const d of columnDevices(p,c)){
    if(seen.has(d.slot))continue;
@@ -1387,7 +1595,7 @@ export function bom(p,kind){
 }
 export function serialize(p){return JSON.stringify(p,null,2);}
 function validCompartments(values){return values===undefined||Boolean(values&&typeof values==='object'&&!Array.isArray(values)&&Object.entries(values).every(([key,value])=>Object.hasOwn(compartmentChoices,key)&&compartmentChoices[key].includes(value)));}
-export function parseProject(raw){if(raw.length>5e6)throw Error('Файл слишком большой');const p=JSON.parse(raw);if(p.format!==FORMAT||p.version!==1)throw Error('Неизвестный формат проекта');if(!p.settings||!Array.isArray(p.devices)||!Array.isArray(p.columns)||p.devices.length>1000)throw Error('Повреждённая структура');validateSmartProject(p);const ids=new Set(),placed=new Set();for(const d of p.devices){if(!d.id||ids.has(d.id)||!FAMILIES[d.frame]||!(isModular(d)?[1,2,3,4].includes(d.poles)&&modularReference(d):[3,4].includes(d.poles))||!Number.isFinite(d.rating)||!Number.isFinite(d.slot))throw Error('Некорректный аппарат');ids.add(d.id)}const cs=new Set();for(const c of p.columns){if(cs.has(c.id)||![700,1200].includes(c.width)||!compartmentChoices.busLeft.includes(c.busLeft)||!compartmentChoices.busRight.includes(c.busRight)||!compartmentChoices.cable.includes(c.cable)||!compartmentChoices.cableLeft.includes(c.cableLeft??0)||!validCompartments(c.compartments)||!Array.isArray(c.devices))throw Error('Некорректная колонна');cs.add(c.id);for(const id of c.devices){if(!ids.has(id)||placed.has(id)||p.devices.find(d=>d.id===id).columnId!==c.id)throw Error('Повреждены связи размещения');placed.add(id)}}for(const d of p.devices)if(d.columnId&&!placed.has(d.id))throw Error('Колонна аппарата отсутствует');if(![600,1000].includes(p.settings.depth)||!['one','two-one','two-tie','three-tie'].includes(p.settings.scheme))throw Error('Некорректные параметры');assertMotorChains(p);applyDeviceDefaults(p);p.next=Math.max(Number(p.next)||1,...[...ids,...cs].map(s=>(Number(s.slice(1))||0)+1));normalizeColumns(p);if(p.columns.length&&p.settings.mountingLayoutRevision!==4)autoLayout(p);if(p.devices.some(d=>d.columnId&&d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))autoLayout(p);if(overfilledModularRails(p))repackModularRails(p);if(['3b','4b'].includes(p.settings.form)&&(p.settings.individualDoorLayoutRevision!==1||p.devices.some(d=>FAMILIES[d.frame]?.family==='CCB'&&d.role!=='incoming'&&!d.orientationManual&&d.orientation!==(d.role==='tie'&&ccbInputGroup(p)?'vertical':'horizontal'))))autoLayout(p);
+export function parseProject(raw){if(raw.length>5e6)throw Error('Файл слишком большой');const p=JSON.parse(raw);if(p.format!==FORMAT||p.version!==1)throw Error('Неизвестный формат проекта');if(!p.settings||!Array.isArray(p.devices)||!Array.isArray(p.columns)||p.devices.length>1000)throw Error('Повреждённая структура');validateSmartProject(p);const ids=new Set(),placed=new Set();for(const d of p.devices){if(!d.id||ids.has(d.id)||!FAMILIES[d.frame]||!(isModular(d)?[1,2,3,4].includes(d.poles)&&modularReference(d):[3,4].includes(d.poles))||!Number.isFinite(d.rating)||!Number.isFinite(d.slot))throw Error('Некорректный аппарат');ids.add(d.id)}const cs=new Set();for(const c of p.columns){if(cs.has(c.id)||![700,1200].includes(c.width)||!compartmentChoices.busLeft.includes(c.busLeft)||!compartmentChoices.busRight.includes(c.busRight)||!compartmentChoices.cable.includes(c.cable)||!compartmentChoices.cableLeft.includes(c.cableLeft??0)||!validCompartments(c.compartments)||!Array.isArray(c.devices))throw Error('Некорректная колонна');cs.add(c.id);for(const id of c.devices){if(!ids.has(id)||placed.has(id)||p.devices.find(d=>d.id===id).columnId!==c.id)throw Error('Повреждены связи размещения');placed.add(id)}}for(const d of p.devices)if(d.columnId&&!placed.has(d.id))throw Error('Колонна аппарата отсутствует');if(![600,1000].includes(p.settings.depth)||!['one','two-one','two-tie','three-tie'].includes(p.settings.scheme))throw Error('Некорректные параметры');assertMotorChains(p);applyDeviceDefaults(p);syncMotorColumns(p);p.next=Math.max(Number(p.next)||1,...[...ids,...cs].map(s=>(Number(s.slice(1))||0)+1));normalizeColumns(p);if(p.columns.length&&p.settings.mountingLayoutRevision!==4)autoLayout(p);if(p.devices.some(d=>d.columnId&&d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))autoLayout(p);if(overfilledModularRails(p))repackModularRails(p);if(['3b','4b'].includes(p.settings.form)&&(p.settings.individualDoorLayoutRevision!==1||p.devices.some(d=>FAMILIES[d.frame]?.family==='CCB'&&d.role!=='incoming'&&!d.orientationManual&&d.orientation!==(d.role==='tie'&&ccbInputGroup(p)?'vertical':'horizontal'))))autoLayout(p);
  p.settings.order??='center';
  if(p.columns.length&&p.settings.order==='edges'&&ccbInputGroup(p)&&!p.settings.compactEdgeOrderRevision){
   arrangeIncomerColumns(p);

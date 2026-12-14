@@ -1,11 +1,17 @@
+import {markMotorCad,motorCad} from './motor-cad-blocks.mjs';
 import {mainFrameX} from './cabinet-routing.mjs';
-import {motorPlate} from './motor-chain.mjs';
+import {motorPlate,motorByRef} from './motor-chain.mjs';
 
 // The same input envelopes drive the elevation, mounting detail, smart
 // projection, 3D and DXF. Icons are schematic; they are not hole patterns.
 const clean=s=>String(s??'').replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim();
 const mark=(a)=>clean(a.label);
 const sizeTag=a=>[a.w,a.h,a.d].map(n=>Number(n.toFixed(1))).join(' × ')+' мм';
+const ratingTag=a=>{
+ const part=motorByRef(a.ref);
+ if(!part)return sizeTag(a);
+ return [part.a+' А',...(a.kind==='starter'?[String(part.kw).replace('.',',')+' кВт']:[]),sizeTag(a)].join(' · ');
+};
 const group=(project,c)=>motorPlate(project,c);
 const plane=(items)=>Math.max(385,...items.map(a=>a.d+63));
 const text=(g,x,y,w,s,h,id,smart=false)=>{
@@ -28,21 +34,25 @@ function plateGraphic(g,c,items,x,y,smart=false){
    const font=Math.min(32,H*.19);
    text(g,X+5,Y+H*.3,W-10,mark(a),font,id,true);
    text(g,X+5,Y+H*.5,W-10,a.title,font*.7,id,true);
-   text(g,X+5,Y+H*.7,W-10,sizeTag(a),font*.6,id,true);
+   text(g,X+5,Y+H*.7,W-10,ratingTag(a),font*.6,id,true);
    continue;
   }
+  const firstShape=g.shapes.length,profile=motorCad(a),size=profile?.index??2;
   face(0,0,1,1,'DEVICE');
   // Top/bottom three-pole terminal banks. The soft-starter display and
   // central three-part contactor moulding follow the supplied CAD examples.
   for(const v of [0,1]){
-   const band=isKm ? .184:.084;
+   const band=isKm ? [.137,.163,.186][size]:.084;
    for(const u of [.1667,.5,.8333]){
     face(u-.091,v?1-band:0,.182,band,'FACE_PANEL');
     hole(u,v?1-band*.47:band*.47,.029);
    }
   }
   if(isKm){
-   face(.065,.19,.87,.62,'DEVICE_CAP');
+   const cap=[.139,.165,.188][size];
+   face(.062,cap,.876,1-cap*2,'DEVICE_CAP');
+   for(const u of [.035,.965])for(const v of [.34,.40,.6,.66])hole(u,v,.013);
+   for(let j=0;j<=size;j++)face(.63,.262+j*.038,.177,.013,'DEVICE_EDGE');
    face(.116,.233,.22,.022,'GREEN');
    face(.355,.424,.29,.15,'HANDLE_SOCKET');
    for(let j=0;j<3;j++)face(.366+j*.094,.436,.079,.123,'DEVICE_CAP');
@@ -66,9 +76,11 @@ function plateGraphic(g,c,items,x,y,smart=false){
   const h=Math.min(H*.12,38);
   face(.155,isKm ? .277:.715,.69,h/H,'MCB_CASE');
   text(g,X+W*.17,Y+H*(isKm ? .277:.715)+h/2,W*.66,mark(a),h*.65,id);
-  if(!g.motorDetailPass&&a.y+H+82<p.y+p.h){
+  markMotorCad(g,a,firstShape,X,Y);
+  const next=items.filter(q=>q.y>=a.y+H-.001&&q.id!==a.id).map(q=>q.y);
+  if(!g.motorDetailPass&&a.y+H+82<Math.min(p.y+p.h,...next)){
    text(g,x+p.x+30,Y+H+33,p.w-60,mark(a)+' · '+a.title,26,id);
-   text(g,x+p.x+30,Y+H+66,p.w-60,sizeTag(a),21,id);
+   text(g,x+p.x+30,Y+H+66,p.w-60,ratingTag(a),21,id);
   }
   // Identify the specific host column (not the upstream breaker) so the CAD
   // group and the click target never pull the breaker across to this frame.
@@ -102,12 +114,37 @@ export function paintMotorDetails(g,project,model,columnLabel){
   const d=project.devices.find(a=>a.id===first.deviceId);
   text(g,x,67,c.width,columnLabel(project,c),35,id);
   text(g,x,119,c.width,'Монтажная плата · '+plate.w+' × '+plate.h+' мм',29,id);
-  text(g,x,y+plate.y-64,c.width,[d?.name,...items.map(mark)].filter(Boolean).join(' → '),36,id);
+  text(g,x,y+136,c.width,[d?.name,...items.map(mark)].filter(Boolean).join(' → '),36,id);
+  const q=first.breaker;
+  if(q){
+   const X=x+q.x,Y=y+q.y,W=q.w,H=q.h;
+   const horizontal=(q.orientation??d?.orientation)==='horizontal';
+   const poles=(q.poles??d?.poles)===4?4:3;
+   // Rotate the breaker face with its terminals; labels stay upright.
+   const rect=(u,v,w,h,l)=>horizontal?g.rect(X+v*W,Y+(1-u-w)*H,h*W,w*H,l,id)
+    :g.rect(X+u*W,Y+v*H,w*W,h*H,l,id);
+   rect(0,0,1,1,'DEVICE');
+   rect(.09,.17,.82,.65,'DEVICE_CAP');
+   rect(.36,.43,.28,.26,'HANDLE_SOCKET');
+   rect(.388,.49,.224,.084,'HANDLE');
+   rect(.12,.22,.19,.039,'GREEN');
+   for(let i=0;i<poles;i++)for(const r of [.085,.915]){
+    const slot=(i+.5)/poles;
+    g.circle(X+W*(horizontal?r:slot),Y+H*(horizontal?1-slot:r),Math.min(W,H)*.028,'LOCK',id);
+   }
+   const side=q.x-24;
+   if(side>=76){
+    text(g,x+10,Y+H*.34,side,q.label,25,id);
+    text(g,x+10,Y+H*.66,side,poles+'P · '+q.rating+' А',22,id);
+    text(g,X+W+14,Y+H*.34,side,q.ref,20,id);
+    text(g,X+W+14,Y+H*.66,side,sizeTag(q),18,id);
+   }else text(g,X+W*.15,Y+H*.345,W*.7,q.label,Math.min(16,H*.115),id);
+  }
   g.motorDetailPass=true;plateGraphic(g,c,items,x,y);delete g.motorDetailPass;
-  const z=y+plate.y+plate.h;
+  const z=y+Math.max(1900,plate.y+plate.h);
   for(const [i,item] of items.entries()){
    text(g,x,z+67+i*108,c.width,mark(item)+' · '+item.title,31,id);
-   text(g,x,z+115+i*108,c.width,sizeTag(item),26,id);
+   text(g,x,z+115+i*108,c.width,ratingTag(item),26,id);
   }
   offset+=c.width+170;
  }

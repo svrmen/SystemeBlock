@@ -9,7 +9,7 @@ import {avrControllerName,schematic,elevation,svg,escape,dxf2d,dxf3d} from './dr
 import {surveyDefaults,surveyFields,surveyScheme} from './survey.mjs';
 import {drawingViewport} from './drawing-viewport.mjs';
 import {ccbIncomerDoorColumns} from './ccb-inputs.mjs';
-import {placeInSelectedColumn,deviceDropPlan,mountingPlateMovePlan,moveMountingPlate,repositionEditedDevice,updateEditedAccessories,
+import {placeInSelectedColumn,deviceDragPlan,reviewDeviceDrop,commitDeviceDrop,moveMountingPlate,repositionEditedDevice,updateEditedAccessories,
  setDeviceFrame,feederTrips,feederSelection,feederSelectionPlan,applyFeederSelection,ifmPlacement,requiresSmart5E,smartTrip,smartMeasurement,applySmartMeasurements} from './core.mjs';
 import {protectAvrDevice} from './smart-avr.mjs';
 import * as smartModular from './smart-modular.mjs';
@@ -58,6 +58,35 @@ function field(label,key,value,type='text',extra=''){return `<label>${label}<inp
 function select(label,key,values,value,labels={}){return `<label>${label}<select name="${key}">${option(values,value,labels)}</select></label>`}
 function check(label,key,value){return `<label class="check"><input type="checkbox" name="${key}" ${value?'checked':''}>${label}</label>`}
 function kv(k,v){return `<div class="kv"><span>${k}</span><b>${E(v)}</b></div>`}
+let compact3D=false;
+function open3D(container,token){
+ const active=()=>token===renderToken&&container.isConnected&&view==='3d';
+ const help=container.querySelector('.scene-label');
+ const options={opposed:opposedMode,aisle:aisleWidth};
+ let failed=false,timeout;
+ function attach(m){
+  if(!active())return;
+  scene=m.createScene(container,project,selectObject,sceneMode,showDeviceLabels,showPlastrons,options);
+ }
+ async function fallback(){
+  if(!active()||failed)return;failed=true;clearTimeout(timeout);
+  const old=scene;scene=null;try{old?.dispose();}catch{}
+  container.replaceChildren(help);
+  try{const m=await import('./scene-software.mjs');if(!active())return;attach(m);}
+  catch(error){if(!active())return;const el=document.createElement('div');el.className='empty';
+   el.textContent=error?.message||'Не удалось построить объёмную модель.';container.replaceChildren(el);
+   const retry=document.createElement('button');retry.type='button';retry.textContent='Повторить';retry.onclick=render;el.append(' ',retry);
+  }
+ }
+ if(compact3D)return fallback();
+ timeout=setTimeout(fallback,10000);
+ import('./scene.mjs').then(m=>{
+  clearTimeout(timeout);if(failed||!active())return;attach(m);
+  const canvas=container.querySelector('canvas');if(!canvas)return fallback();
+  canvas.dataset.renderer='webgl';
+  canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();if(active())fallback();},{once:true});
+ }).catch(fallback);
+}
 function toolbar(){let html='';if(view==='scheme')html=`<select id="schemeType">${option(['one','two-one','two-tie','three-tie'],project.settings.scheme,{'one':'Один ввод','two-one':'Два ввода · одна секция','two-tie':'Два ввода + секционный','three-tie':'Три ввода + секционный'})}</select><label class="smart-toggle"><input type="checkbox" id="quickSmart" ${project.settings.smartPanel?'checked':''}> Умный щит</label><button data-act="add">＋ Аппарат</button><button data-act="reset" class="danger">Сбросить</button><span class="spacer"></span><button data-act="auto" class="primary">Сформировать щит →</button><button data-act="dxf">DXF схемы</button>`;
  if(view==='layout')html=`${[['sheet','Фасад и план'],['front','Фасад'],['internal','Внутри'],['top','Сверху']].map(([mode,label])=>
   `<button data-act="${mode}" class="${layoutView===mode?'active':''}" aria-pressed="${layoutView===mode}">${label}</button>`).join('')}<button data-act="column">＋ Рама</button><button data-act="add">＋ Аппарат</button><span class="spacer"></span><button data-act="auto">Автокомпоновка</button><button data-act="dxf">DXF</button>`;
@@ -66,7 +95,7 @@ function toolbar(){let html='';if(view==='scheme')html=`<select id="schemeType">
  if(view==='survey')html=`<button data-act="surveyParameters">Параметры НКУ</button><span class="spacer"></span>${ccbIncomerDoorColumns(project).length&&mainBus(project)?.rows===1?`<button data-act="surveyDwgSegmented" ${surveyExporting?'disabled':''}>DWG · отдельные двери вводов</button>`:''}<button data-act="surveyDwg" class="primary" ${surveyExporting||!project.devices.length?'disabled':''}>${surveyExporting?'Формируется DWG…':'Скачать DWG · со спецификацией'}</button>`;
  if(view==='smart')html=smartToolbar(smartTab);
  if(view==='bom')html=`<button data-act="summary" class="${bomKind==='summary'?'active':''}">Общая спецификация</button><button data-act="devices" class="${bomKind==='devices'?'active':''}">Аппараты и аксессуары</button><button data-act="construct" class="${bomKind==='construct'?'active':''}">Конструктив</button><span class="spacer"></span><button data-act="csvReview" class="primary">Скачать спецификацию CSV</button>${bomKind!=='construct'?'<button data-act="csv">CSV к заказу</button>':''}`;
-if(view==='3d')html=`<label><input type="checkbox" id="opposedMode" ${opposedMode?'checked':''}> Секции напротив</label>${opposedMode?`<label>Проход, мм <input id="aisleWidth" type="number" min="800" max="4000" step="100" value="${aisleWidth}" style="width:90px"></label>`:''}<select id="sceneMode">${option(['inside','closed','cutaway','bus'],sceneMode,{inside:'Открытый конструктив',closed:'Закрытые двери',cutaway:'Условный вырез дверей',bus:'Только шины и рамы'})}</select><label><input type="checkbox" id="plastrons" ${showPlastrons?'checked':''}> Пластроны</label><label><input type="checkbox" id="deviceLabels" ${showDeviceLabels?'checked':''}> Подписи аппаратов</label><button data-act="doors">Открыть / закрыть двери</button><button data-act="iso">Изометрия</button><button data-act="front">Фасад</button><button data-act="top">Сверху</button><span class="spacer"></span><button data-act="png">PNG</button><button data-act="dxf3" class="primary" ${opposedMode?'disabled title="Доступно в 3D и PNG"':''}>3D DXF</button>`;
+if(view==='3d')html=`<label><input type="checkbox" id="opposedMode" ${opposedMode?'checked':''}> Секции напротив</label>${opposedMode?`<label>Проход, мм <input id="aisleWidth" type="number" min="800" max="4000" step="100" value="${aisleWidth}" style="width:90px"></label>`:''}<label title="Объёмная модель без аппаратного ускорения"><input type="checkbox" id="compact3D" ${compact3D?'checked':''}> Лёгкий 3D</label><select id="sceneMode">${option(['inside','closed','cutaway','bus'],sceneMode,{inside:'Открытый конструктив',closed:'Закрытые двери',cutaway:'Условный вырез дверей',bus:'Только шины и рамы'})}</select><label><input type="checkbox" id="plastrons" ${showPlastrons?'checked':''}> Пластроны</label><label><input type="checkbox" id="deviceLabels" ${showDeviceLabels?'checked':''}> Подписи аппаратов</label><button data-act="doors">Открыть / закрыть двери</button><button data-act="iso">Изометрия</button><button data-act="front">Фасад</button><button data-act="top">Сверху</button><span class="spacer"></span><button data-act="png">PNG</button><button data-act="dxf3" class="primary" ${opposedMode?'disabled title="Доступно в 3D и PNG"':''}>3D DXF</button>`;
  if(['scheme','layout','survey'].includes(view))html+='<button data-act="zoomOut" title="Уменьшить">−</button><button data-act="zoomIn" title="Увеличить">＋</button>';
  if(['scheme','layout','survey'].includes(view)){
   const hint='Колесо — масштаб · удерживайте колесо для перемещения';
@@ -91,7 +120,7 @@ if(view==='3d')html=`<label><input type="checkbox" id="opposedMode" ${opposedMod
  if(view==='layout'&&project.settings.scheme==='two-one'){
   html+=`<div class="quick-settings"><label>Колонки вводов<select id="quickIncomerAssembly">${option(
    ['auto','separate'],project.settings.incomerAssembly??'auto',{auto:'Общая, если подходит',separate:'Раздельные'},
-  )}</select></label></div>`;
+  )}</select></label>${inputPairDrop()?'<button id="mergeCcbInputs" type="button">Объединить вводы</button>':''}</div>`;
  }
  const toolbarNode=$('#toolbar');
  toolbarNode.classList.toggle('layout-toolbar',view==='layout');
@@ -108,6 +137,7 @@ if(view==='3d')html=`<label><input type="checkbox" id="opposedMode" ${opposedMod
   }
  });
  $('#quickIncomerOrder')?.addEventListener('change',e=>change(p=>setIncomerOrder(p,e.target.value)));
+ $('#mergeCcbInputs')?.addEventListener('click',()=>applyDeviceDrop(inputPairDrop()));
  $('#quickIncomerAssembly')?.addEventListener('change',e=>change(p=>{
   p.settings.incomerAssembly=e.target.value;
   if(p.columns.length)autoLayout(p);
@@ -119,16 +149,41 @@ if(view==='3d')html=`<label><input type="checkbox" id="opposedMode" ${opposedMod
  $('#quickIncoming')?.addEventListener('change',e=>change(p=>{p.settings.incoming=e.target.value;p.devices.filter(d=>d.role==='incoming').forEach(d=>d.supply=e.target.value)}));
  $('#quickOutgoing')?.addEventListener('change',e=>change(p=>{p.settings.outgoing=e.target.value;p.devices.filter(d=>d.role==='feeder').forEach(d=>d.outlet=e.target.value)}));
  $('#quickDepth')?.addEventListener('change',e=>change(p=>p.settings.depth=Number(e.target.value)));
-$('#opposedMode')?.addEventListener('change',e=>{opposedMode=e.target.checked;render()});$('#aisleWidth')?.addEventListener('change',e=>{const v=Number(e.target.value);if(!Number.isFinite(v)||v<800||v>4000){toast('Задайте проход от 800 до 4000 мм');e.target.value=aisleWidth;return}aisleWidth=v;render()});$('#toolbar').querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>action(b.dataset.act));$('#schemeType')?.addEventListener('change',e=>{change(p=>setScheme(p,e.target.value));selected=null;render();toast('Состав вводов и секционника приведён к выбранной схеме. Изменение можно отменить.')});$('#plastrons')?.addEventListener('change',e=>{showPlastrons=e.target.checked;scene?.setPlastrons(showPlastrons)});$('#deviceLabels')?.addEventListener('change',e=>{showDeviceLabels=e.target.checked;scene?.setLabels(showDeviceLabels)});$('#sceneMode')?.addEventListener('change',e=>{sceneMode=e.target.value;render()});}
+$('#opposedMode')?.addEventListener('change',e=>{opposedMode=e.target.checked;render()});$('#aisleWidth')?.addEventListener('change',e=>{const v=Number(e.target.value);if(!Number.isFinite(v)||v<800||v>4000){toast('Задайте проход от 800 до 4000 мм');e.target.value=aisleWidth;return}aisleWidth=v;render()});$('#toolbar').querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>action(b.dataset.act));$('#schemeType')?.addEventListener('change',e=>{change(p=>setScheme(p,e.target.value));selected=null;render();toast('Состав вводов и секционника приведён к выбранной схеме. Изменение можно отменить.')});$('#plastrons')?.addEventListener('change',e=>{showPlastrons=e.target.checked;scene?.setPlastrons(showPlastrons)});$('#deviceLabels')?.addEventListener('change',e=>{showDeviceLabels=e.target.checked;scene?.setLabels(showDeviceLabels)});$('#compact3D')?.addEventListener('change',e=>{compact3D=e.target.checked;render()});$('#sceneMode')?.addEventListener('change',e=>{sceneMode=e.target.value;render()});}
 function capacityLabel(d){
  const ka=breakingCapacity(d,project.survey?.voltage||400);
  return ka==null?'—':ka+' кА';
 }
+
+function inputPairDrop(){
+ if(project.settings.scheme!=='two-one')return null;
+ const inputs=project.devices.filter(q=>q.role==='incoming');
+ if(inputs.length!==2||inputs[0].columnId===inputs[1].columnId)return null;
+ const c=project.columns.find(x=>x.id===inputs[0].columnId);
+ if(!c||!inputs[1].columnId||!inputs.every(q=>q.frame.startsWith('CCB')))return null;
+ return deviceDragPlan(project,inputs[1],c,inputs[0].slot);
+}
+function clearPreviousDropNotice(){
+ clearTimeout(window.toastTimer);
+ $('#toast').style.display='none';
+}
+function applyDeviceDrop(drop){
+ if(!drop)return;
+ clearPreviousDropNotice();
+ try{
+  const review=reviewDeviceDrop(project,drop);
+  if(review&&!window.confirm(review))return;
+  selected=drop.d.id;
+  const ok=change(p=>commitDeviceDrop(p,drop,review));
+  if(ok&&drop.join)toast('Оба ввода в одной раме. Для разделения выберите «Колонки вводов → Раздельные».');
+ }catch(e){toast(e.message);}
+}
+
 function inspector(){const d=project.devices.find(d=>d.id===selected),c=project.columns.find(c=>c.id===selected),b=mainBus(project);let html='';if(d){html=`<span class="chip">${roleLabel[d.role]}</span><h3>${E(d.name)}</h3>${kv('Аппарат',modularFamilyLabels[d.frame]||d.frame)}${kv('Номинал',d.rating+' A')}${isModular(d)?kv('Референс',d.catalogCode):kv('Расцепитель',d.trip+' / '+d.tripRating+' A')}${kv('Полюсов',d.poles)}${isModular(d)?'':kv('Исполнение',mountLabel[d.mount])}${!isModular(d)&&d.kind==='breaker'?kv('Icu',capacityLabel(d)):''}${kv('Колонна',d.columnId||'Не размещён')}<button data-edit="${E(d.id)}" class="primary">Настроить аппарат</button><div class="note">${moduleRule(d,project.settings.form).m}M на функциональный блок</div><h4>Размещение вручную</h4><label>Колонна<select id="moveColumn">${option(project.columns.map(c=>c.id),d.columnId)}</select></label><label>Позиция от верха, M<input id="moveSlot" type="number" min="0" max="31" value="${d.slot}"></label><button id="applyMove">Переместить</button>`;}
  else if(c){const vb=verticalBus(project,c);html=`<span class="chip">КОНСТРУКТИВ</span><h3>${E(columnLabel(project,c))}</h3>${kv('Основная рама',c.width+' мм')}${kv('Шинные слева / справа',c.busLeft+' / '+c.busRight+' мм')}${kv('Кабельные слева / справа',(c.cableLeft??0)+' / '+c.cable+' мм')}${kv('Глубина',project.settings.depth+' мм')}${kv('Секция',c.section)}${c.distributionSide?kv('Распределительные шины',busLabel(vb)):''}<button id="editColumn">Изменить раму</button><button id="columnAdd">Добавить аппарат</button>`;}
  else html=`<h3>Параметры НКУ</h3><span class="chip">0,4 кВ</span><span class="chip">${project.settings.ip}</span><span class="chip">${project.settings.form}</span>${kv('Секций',sections(project).length)}${kv('Главные шины',project.settings.mainCurrent+' A')}${kv('Расположение',project.settings.mainPosition==='top'?'Сверху':'Снизу')}${kv('Обслуживание',project.settings.service==='rear'?'Сзади и спереди':'Спереди')}${kv('Глубина',project.settings.depth+' мм')}<h4>Медь на фазу</h4><h3>${E(busLabel(b))}</h3>${kv('Сечение',b?b.area+' мм²':'—')}${kv('Допустимый ток',b?b.rating+' A':'Нет подбора')}`;
  if(view==='layout'&&project.columns.length)html+=layoutColumnControls();
- const checks=issues(project);html+=`<h4>Проверки проекта · ${checks.length}</h4>${checks.length?`<details><summary>Открыть проверки</summary>${checks.map(s=>`<div class="note amber">${E(s)}</div>`).join('')}</details>`:''}`;$('#inspector').innerHTML=html;$('#inspector').querySelector('[data-edit]')?.addEventListener('click',()=>deviceDialog(d));$('#applyMove')?.addEventListener('click',()=>change(p=>moveDevice(p,d.id,$('#moveColumn').value,+$('#moveSlot').value)));$('#editColumn')?.addEventListener('click',()=>columnDialog(c));$('#columnAdd')?.addEventListener('click',()=>deviceDialog(null,c.role==='tie'?'tie':c.role==='incoming'&&!c.sharedIncomers?'incoming':'feeder',c.section,c.id));
+ const checks=issues(project);html+=`<h4>Проверки проекта · ${checks.length}</h4>${checks.length?`<details><summary>Открыть проверки</summary>${checks.map(s=>`<div class="note amber">${E(s)}</div>`).join('')}</details>`:''}`;$('#inspector').innerHTML=html;$('#inspector').querySelector('[data-edit]')?.addEventListener('click',()=>deviceDialog(d));$('#applyMove')?.addEventListener('click',()=>applyDeviceDrop(deviceDragPlan(project,d,project.columns.find(x=>x.id===$('#moveColumn').value),+$('#moveSlot').value,false,{snap:false})));$('#editColumn')?.addEventListener('click',()=>columnDialog(c));$('#columnAdd')?.addEventListener('click',()=>deviceDialog(null,c.role==='tie'?'tie':c.role==='incoming'&&!c.sharedIncomers?'incoming':'feeder',c.section,c.id));
  if(view==='layout')bindLayoutColumnControls($('#inspector'));
 }
 function render(){
@@ -158,7 +213,7 @@ function render(){
    if(device)deviceDialog(device);
   };
  }
- if(view==='3d'){if(!project.columns.length)surface.innerHTML='<div class="empty"><h2>Пока нет колонн</h2><p>Сформируйте щит или добавьте раму на вкладке компоновки.</p><button data-act="auto">Автокомпоновка</button></div>';else{surface.innerHTML='<div class="scene-wrap" id="scene"><div class="scene-label">Левая кнопка — вращать · зажатое колесо или правая кнопка — перемещать · прокрутка — масштаб</div></div>';import('./scene.mjs').then(m=>{if(token!==renderToken)return;try{scene=m.createScene($('#scene'),project,selectObject,sceneMode,showDeviceLabels,showPlastrons,{opposed:opposedMode,aisle:aisleWidth})}catch(e){surface.innerHTML=`<div class="empty">3D недоступен: ${E(e.message)}</div>`}}).catch(e=>toast('Не удалось загрузить 3D: '+e.message));}}
+ if(view==='3d'){if(!project.columns.length)surface.innerHTML='<div class="empty"><h2>Пока нет колонн</h2><p>Сформируйте щит или добавьте раму на вкладке компоновки.</p><button data-act="auto">Автокомпоновка</button></div>';else{surface.innerHTML='<div class="scene-wrap" id="scene"><div class="scene-label">Левая кнопка — вращать · зажатое колесо или правая кнопка — перемещать · прокрутка — масштаб</div></div>';open3D($('#scene'),token);}}
  if(view!=='survey')surface.onclick=null;
  surface.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>action(b.dataset.act));inspector();$('#totals').textContent=`${project.devices.length} аппаратов · ${project.columns.length} колонн · ${normalizeColumns(project)} × 2300 × ${project.settings.depth} мм`;$('#checkStatus').textContent=`Проверки проекта: ${issues(project).length}`;$('#undo').disabled=!history.length;}
 function layoutColumnControls() {
@@ -351,11 +406,7 @@ function enableDrag(surface,{frontBounds:bounds,columnGrip:grip,columnGroups:gro
   if(!c)return null;
   const d=project.devices.find(d=>d.id===start.id);
   const slot=d.slot+Math.round((at.y-start.point.y)/50);
-  if(start.plate){
-   try{return mountingPlateMovePlan(project,d.id,c.id,slot);}
-   catch(error){return {d,c,s:slot,error:error.message};}
-  }
-  return deviceDropPlan(project,d,c,slot);
+  return deviceDragPlan(project,d,c,slot,start.plate);
  }
  function drawGhost(start){
   const group=groups.find(c=>c.id===start.id);
@@ -387,6 +438,7 @@ function enableDrag(surface,{frontBounds:bounds,columnGrip:grip,columnGroups:gro
    if(Math.hypot(e.clientX-drag.clientX,e.clientY-drag.clientY)<8)return;
    root.setPointerCapture(e.pointerId);
    drag.active=true;
+   clearPreviousDropNotice();
    root.parentElement.classList.add('is-reordering');
    drawGhost(drag);
   }
@@ -402,7 +454,8 @@ function enableDrag(surface,{frontBounds:bounds,columnGrip:grip,columnGroups:gro
    target.setAttribute('x',x);
    target.setAttribute('y',bounds.bottom-2000+s*50);
    target.setAttribute('width',c.width);
-   target.setAttribute('height',moduleRule(d,project.settings.form).m*50);
+   const preview=drop.join?{...d,orientation:'horizontal'}:d;
+   target.setAttribute('height',moduleRule(preview,project.settings.form).m*50);
    return;
   }
   const index=insertionIndex(drag.id,at.x),columns=columnsWithout(drag.id);
@@ -427,10 +480,7 @@ function enableDrag(surface,{frontBounds:bounds,columnGrip:grip,columnGroups:gro
   }
   const drop=deviceDrop(start,at);
   if(!drop)return;
-  if(drop.error){toast(drop.error);return;}
-  selected=drop.d.id;
-  const move=start.plate?moveMountingPlate:moveDevice;
-  change(p=>move(p,drop.d.id,drop.c.id,drop.s));
+  applyDeviceDrop(drop);
  });
  root.addEventListener('pointercancel',finish);
  root.addEventListener('lostpointercapture',finish);
@@ -468,8 +518,9 @@ function deviceCableField(d){
  return select(incoming?'Ввод кабеля':'Выход кабеля',side,['top','bottom'],d[side],
   incoming?{top:'Сверху',bottom:'Снизу'}:{top:'Вверх',bottom:'Вниз'});
 }
-function deviceForm(quantity=1){if(isModular(editing))return modularForm(quantity);const d=editing,f=FAMILIES[d.frame],isNew=!project.devices.some(x=>x.id===d.id),main=`<div class="form-grid device-pane" data-pane="main">${field('Обозначение','name',d.name)}${isNew?field('Количество одинаковых аппаратов','quantity',quantity,'number','min="1" max="50" required'):''}${select('Назначение','role',Object.keys(roleLabel),d.role,roleLabel)}${select('Секция','section',sections(project),d.section)}${select('Типоразмер','frame',Object.keys(FAMILIES),d.frame,modularFamilyLabels)}${select('Аппарат','kind',['breaker','switch'],d.kind,{breaker:'Автоматический выключатель',switch:'Выключатель-разъединитель'})}${select('Полюсов','poles',[3,4],d.poles)}${select('Номинал аппарата, А','rating',f.ratings,d.rating)}${select('Расцепитель','trip',d.kind==='switch'?['Без расцепителя']:f.trips,d.kind==='switch'?'Без расцепителя':d.trip)}${d.kind==='breaker'&&f.family!=='CCB'?select('Номинал расцепителя, А','tripRating',tripNominals(d),d.tripRating??d.rating):''}${select('Исполнение','mount',f.mounts,d.mount,mountLabel)}${f.family==='CCB'?select('Ориентация','orientation',['vertical','horizontal'],d.orientation,{vertical:'Вертикально',horizontal:'Горизонтально'}):''}${f.family==='CCB'?select('Отключающая способность Icu, кА','icu',Object.keys(ccbLevels),d.icu??50):''}${deviceCableField(d)}<div class="note full" id="resolvedArticle"></div></div>`,accessories=`<div class="form-grid device-pane" data-pane="accessories"><h3>Принадлежности</h3>${check('Моторный привод','motor',d.motor)}${f.family==='CCB'?select('Род тока привода','controlCurrent',['AC','DC'],d.controlCurrent??'AC')+field('Напряжение привода, В','controlVoltage',d.controlVoltage??220,'number','min="1" max="450"')+field('Измеренная длина трассы ULP, м (необязательно)','ulpLengthM',d.ulpLengthM??'','number','min="0.05" max="10" step="0.01"')+'<div class="note full" id="motorInfo"></div>':''}${check('Независимый расцепитель MX','mx',d.mx)}${check('Минимальное напряжение MN','mn',d.mn)}${field('Количество контактов OF','of',d.of,'number','min="0" max="12"')}${check('Контакт SD','sd',d.sd)}${check('Контакт SDE','sde',d.sde)}${check('Modbus через IFM','comm',d.comm)}${select('Сигналы IFM','ifmSignals',['both','ti','ts','all','tsTu'],d.ifmSignals??'both',{both:'ТИ и ТС · BSCM',ti:'Только ТИ',ts:'Только ТС · BSCM',all:'ТИ, ТС и ТУ · Motor COM',tsTu:'ТС и ТУ · Motor COM'})}${check('Аппарат перед автоматом','upstream',d.upstream)}${select('Аппарат','upstreamFrame',['SD','CCB NA','KM'],d.upstreamFrame,{KM:'Контактор KM'})}${field('Номинальный ток, А','upstreamRating',d.upstreamRating,'number','min="16" max="1250"')}</div>`;showDialog('device',d.name,`<div class="device-tabs"><button type="button" data-device-tab="main">Аппарат</button><button type="button" data-device-tab="accessories">Аксессуары</button>${motorTab(d)}</div>${main}${accessories}${motorFields(project,d)}<div id="formError"></div>`);
+function deviceForm(quantity=1){if(isModular(editing))return modularForm(quantity);const d=editing;applyCardDriveDefaults(d);const f=FAMILIES[d.frame],isNew=!project.devices.some(x=>x.id===d.id),main=`<div class="form-grid device-pane" data-pane="main">${field('Обозначение','name',d.name)}${isNew?field('Количество одинаковых аппаратов','quantity',quantity,'number','min="1" max="50" required'):''}${select('Назначение','role',Object.keys(roleLabel),d.role,roleLabel)}${select('Секция','section',sections(project),d.section)}${select('Типоразмер','frame',Object.keys(FAMILIES),d.frame,modularFamilyLabels)}${select('Аппарат','kind',['breaker','switch'],d.kind,{breaker:'Автоматический выключатель',switch:'Выключатель-разъединитель'})}${select('Полюсов','poles',[3,4],d.poles)}${select('Номинал аппарата, А','rating',f.ratings,d.rating)}${select('Расцепитель','trip',d.kind==='switch'?['Без расцепителя']:f.trips,d.kind==='switch'?'Без расцепителя':d.trip)}${d.kind==='breaker'&&f.family!=='CCB'?select('Номинал расцепителя, А','tripRating',tripNominals(d),d.tripRating??d.rating):''}${select('Исполнение','mount',f.mounts,d.mount,mountLabel)}${f.family==='CCB'?select('Ориентация','orientation',['vertical','horizontal'],d.orientation,{vertical:'Вертикально',horizontal:'Горизонтально'}):''}${f.family==='CCB'?select('Отключающая способность Icu, кА','icu',Object.keys(ccbLevels),d.icu??50):''}${deviceCableField(d)}<div class="note full" id="resolvedArticle"></div></div>`,accessories=`<div class="form-grid device-pane" data-pane="accessories"><h3>Принадлежности</h3>${check(f.family==='CCB'?'Моторный привод · 220 В AC':'Моторный привод','motor',d.motor)}${f.family==='CCB'?'<div class="note full" id="motorInfo"></div>':''}${check('Независимый расцепитель MX','mx',d.mx)}${check('Минимальное напряжение MN','mn',d.mn)}${field('Количество контактов OF','of',d.of,'number','min="0" max="12"')}${check('Контакт SD','sd',d.sd)}${check('Контакт SDE','sde',d.sde)}${check('Modbus через IFM','comm',d.comm)}${select('Сигналы IFM','ifmSignals',['both','ti','ts','all','tsTu'],d.ifmSignals??'both',{both:'ТИ и ТС · BSCM',ti:'Только ТИ',ts:'Только ТС · BSCM',all:'ТИ, ТС и ТУ · Motor COM',tsTu:'ТС и ТУ · Motor COM'})}${check('Аппарат перед автоматом','upstream',d.upstream)}${select('Аппарат','upstreamFrame',['SD','CCB NA','KM'],d.upstreamFrame,{KM:'Контактор KM'})}${field('Номинальный ток, А','upstreamRating',d.upstreamRating,'number','min="16" max="1250"')}</div>`;showDialog('device',d.name,`<div class="device-tabs"><button type="button" data-device-tab="main">Аппарат</button><button type="button" data-device-tab="accessories">Аксессуары</button>${motorTab(d)}</div>${main}${accessories}${motorFields(project,d)}<div id="formError"></div>`);
  const refView=()=>{
+  for(const key of ['upstreamFrame','upstreamRating']){const el=$('#dialogBody [name="'+key+'"]');if(el){el.closest('label').hidden=!editing.upstream;el.disabled=!editing.upstream;}}
   const nominal=$('#dialogBody [name="tripRating"]'),tripField=$('#dialogBody [name="trip"]');
   if(nominal)nominal.innerHTML=option(tripNominals(editing),editing.tripRating);
   const catalogCcb=f.family==='CCB'&&editing.kind==='breaker';
@@ -610,9 +661,18 @@ function modularForm(quantity){
 }
 
 function values(){const data={};for(const el of $('#editorForm').elements){if(!el.name)continue;data[el.name]=el.type==='checkbox'?el.checked:el.value}return data;}
+function applyCardDriveDefaults(d){
+ if(FAMILIES[d.frame]?.family!=='CCB')return;
+ const oldV=d.controlVoltage??220,oldType=d.controlCurrent??'AC';
+ // The removed selector governed all accessories in legacy files. Preserve
+ // explicitly stored release supplies; only the breaker actuator switches to 220 AC.
+ if(oldV!==220||oldType!=='AC')for(const [flag,key] of [['mx','mx'],['mn','mn']])if(d[flag]){d[key+'Voltage']??=oldV;d[key+'Current']??=oldType;}
+ d.controlVoltage=220;d.controlCurrent='AC';delete d.ulpLengthM;
+}
 function readDevice(changed){
  const data=values();
  readMotorFields(editing,data);
+ if(changed==='orientation'&&data.orientation!==editing.orientation)editing.orientationManual=true;
  if(changed==='motor'&&data.motor===false&&policyActive(project)&&FAMILIES[editing.frame]?.family==='CCB'&&editing.role==='feeder'){
   delete editing.smartLegacyIfm;delete editing.smartMotorMigration;
   if(editing.smartTuWired==='both')delete editing.smartTuWired;
@@ -640,8 +700,6 @@ function readDevice(changed){
  delete data.quantity;
  for(const key of ['section','poles','rating','of','upstreamRating'])data[key]=Number(data[key]);
  if(data.icu)data.icu=Number(data.icu);
- if(Object.hasOwn(data,'controlVoltage'))data.controlVoltage=Number(data.controlVoltage);
- if(Object.hasOwn(data,'ulpLengthM'))data.ulpLengthM=data.ulpLengthM===''?null:Number(data.ulpLengthM);
  if(data.kind==='breaker'&&FAMILIES[data.frame]?.family==='CCB'){
   if(['trip','poles','icu'].includes(changed)){
    const draft={...editing,...data};
@@ -663,6 +721,7 @@ function readDevice(changed){
  if(data.name!==editing.name)editing.autoName=false;
  if(changed==='of')editing.ofManual=true;
  Object.assign(editing,data);
+ applyCardDriveDefaults(editing);
 }
 function settingsDialog(){const s=project.settings;editing=null;showDialog('settings','Параметры проекта',`<div class="form-grid">${check('Умный щит','smartPanel',s.smartPanel)}${select('Исходная схема','scheme',['one','two-one','two-tie','three-tie'],s.scheme,{'one':'Один ввод','two-one':'Два ввода, одна секция','two-tie':'Два ввода + секционный','three-tie':'Три ввода + секционный'})}${select('Форма разделения','form',['2b','3b','4b'],s.form)}${select('Степень защиты','ip',['IP31','IP54'],s.ip)}${select('Полюсов по умолчанию','poles',[3,4],s.poles)}${field('Температура окружающей среды, °C','temperature',s.temperature,'number','min="-5" max="50" required')}${field('Номинал главных шин, А','mainCurrent',s.mainCurrent,'number','min="1" max="7000" required')}${select('Главные шины','mainPosition',['top','bottom'],s.mainPosition,{top:'Верхнее расположение',bottom:'Нижнее расположение'})}${select('Подбор главных шин','mainPackage',['auto',...busOptions(s).map(b=>b.id)],s.mainPackage,{auto:'Автоматически',...Object.fromEntries(busOptions(s).map(b=>[b.id,busLabel(b)]))})}${select('Вход вводных кабелей','incoming',['top','bottom'],s.incoming,{top:'Сверху',bottom:'Снизу'})}${select('Выход отходящих кабелей','outgoing',['top','bottom'],s.outgoing,{top:'Вверх',bottom:'Вниз'})}${select('Обслуживание','service',['front','rear'],s.service,{front:'Одностороннее, спереди',rear:'Двустороннее'})}${select('Глубина НКУ','depth',[600,1000],s.depth)}${select('Вводные аппараты','order',['center','edges'],s.order,incomerOrderLabels)}${select('Icw, кА / 1 с','icw',[50,65,85,100],s.icw)}${check('Вентилируемая крыша','ventilated',s.ventilated)}${check('Нейтраль N того же сечения','neutral',s.neutral)}</div>`);}
 const compartmentLabels={busLeft:'Шинный отсек слева',busRight:'Шинный отсек справа',cableLeft:'Кабельный отсек слева',cable:'Кабельный отсек справа'};
@@ -715,6 +774,7 @@ $('#editorForm').onsubmit=e=>{
     updateEditedAccessories(p,d,before);
     p.devices[i]=d;
     if(d.motorChain&&!d.columnId)return autoLayout(p);
+    if(d.motorChain?.integrated)return; // applyEngineeringSettings positions QF and plate atomically.
     if(reposition&&p.columns.length)repositionEditedDevice(p,d,before);
     return;
    }
@@ -723,6 +783,10 @@ $('#editorForm').onsubmit=e=>{
     if(FAMILIES[d.frame]?.family==='CCB'&&d.orientation!==seed.orientation)copy.orientationManual=true;
     copy.name=d.autoName?seed.name:amount>1?d.name+' '+(n+1):d.name;
     p.devices.push(copy);created.push(copy.id);
+   }
+   if(d.motorChain?.integrated){
+    if(p.devices.some(x=>!x.columnId&&!created.includes(x.id)))autoLayout(p);
+    return;
    }
    const targetColumn=p.columns.find(c=>c.id===d.columnId);
    if(d.columnId&&d.role==='feeder'&&!targetColumn?.sharedIncomers){
