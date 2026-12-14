@@ -63,7 +63,7 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
  }else if(cable)geo=new THREE.CylinderGeometry(radius,radius,Math.max(b.w,b.h,b.dep),12);
  else if(['device','upstream'].includes(b.category))geo=new RoundedBoxGeometry(b.w,b.h,b.dep,2,Math.min(4,b.w/20));
  else geo=new THREE.BoxGeometry(b.w,b.h,b.dep);
- const mesh=new THREE.Mesh(geo,materials[b.category]||materials.frame);mesh.position.set(b.x,b.y,-b.z);if(cable){if(b.dep>Math.max(b.w,b.h))mesh.rotation.x=Math.PI/2;else if(b.w>b.h)mesh.rotation.z=Math.PI/2;}mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.id=b.id;model.add(mesh);pick.push(mesh);
+ const mesh=new THREE.Mesh(geo,materials[b.category]||materials.frame);mesh.position.set(b.x,b.y,-b.z);if(cable){if(b.dep>Math.max(b.w,b.h))mesh.rotation.x=Math.PI/2;else if(b.w>b.h)mesh.rotation.z=Math.PI/2;}mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.id=b.motorTarget||b.id;model.add(mesh);pick.push(mesh);
  if(b.category==='door'){
 
   if(mode==='cutaway'&&b.part==='main'&&!b.individual){const shape=new THREE.Shape();shape.moveTo(-b.w/2,-b.h/2);shape.lineTo(b.w/2,-b.h/2);shape.lineTo(b.w/2,b.h/2);shape.lineTo(-b.w/2,b.h/2);shape.closePath();const hole=new THREE.Path(),left=-b.w*.33,right=b.w*.33,bottom=-b.h*.44,top=b.h*.44;hole.moveTo(left,bottom);for(let i=1;i<=32;i++)hole.lineTo(left+12*Math.sin(i*Math.PI/4),bottom+(top-bottom)*i/32);hole.lineTo(right,top);for(let i=31;i>=0;i--)hole.lineTo(right+12*Math.sin(i*Math.PI/4),bottom+(top-bottom)*i/32);hole.closePath();shape.holes.push(hole);mesh.geometry.dispose();mesh.geometry=new THREE.ExtrudeGeometry(shape,{depth:3,bevelEnabled:false});}

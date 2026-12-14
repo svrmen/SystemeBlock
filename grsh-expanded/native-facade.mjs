@@ -1,5 +1,6 @@
 import {paintMotorDetails,paintMotorPlan} from './motor-plate-view.mjs';
-import {buildCabinetView,buildGeometry,clone,columnLabel,columnWidth,mainBus,placements} from './core.mjs';
+import {isDirectMotorFeed} from './motor-chain.mjs';
+import {avrAssemblyPlan,buildCabinetView,buildGeometry,clone,columnLabel,columnWidth,mainBus,placements} from './core.mjs';
 import {frameParts,mainFrameX} from './cabinet-routing.mjs';
 import {drawMeter} from './smart-pm-drawing.mjs';
 import {cabinetProjection} from './layout-drawing.mjs';
@@ -277,7 +278,7 @@ function dinRail(g,x,y,length=DIN_WIDTH){
 
 function avrPanel(g,project,x,y,width,doors,labels,caption,inside=false){
  const plateX=x+(width-600)/2,center=x+width/2;
- // A separate 2→1 assembly uses disjoint door and backplate layers.
+ // Both 2→1 assemblies use disjoint door and backplate layers.
  if(!caption||inside){
  for(let row=0;row<3;row++){
   addBlock(g,'MP_Mf_3M',plateX,y+row*150,{layer:'NKU_AVR_INTERNAL'});
@@ -492,6 +493,7 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
  const trace=facadeBusTrace(g,geometry);
  const labels=[];
  const tie=poses.find(p=>p.d.role==='tie');
+ const avrAssembly=geometry.avrPanel??avrAssemblyPlan(project);
  const avrColumn=project.settings.avr?(project.columns.find(c=>c.sharedIncomers)?.id??(tie?.c.role==='incoming'
   ?poses.find(p=>p.d.role==='incoming'&&p.d.section===2)?.c.id:tie?.c.id)):null;
  const overlay=g.shapes.filter(s=>s.type==='text'&&['TITLE','COLUMN_TEXT'].includes(s.layer));
@@ -529,8 +531,11 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
   }
   const installed=poses.filter(p=>p.c.id===c.id);
   const individual=project.settings.scheme==='two-one'&&geometry.avrPanel?.columnId&&c.role==='incoming';
-  const rows=nativeRows(installed,bottom-(c.sharedIncomers||individual?100:0));
-  const avr=c.id===geometry.avrPanel?.columnId?{...geometry.avrPanel,inside:showAutomationInternal}:c.id===avrColumn;
+  // Placement offsets are measured above the plinth. The motor plate and
+  // the 3D breaker both use this datum; do not lower their native QF by 100.
+  const directMotor=installed.some(({d})=>isDirectMotorFeed(project,d,c));
+  const rows=nativeRows(installed,bottom-(c.sharedIncomers||individual||directMotor?model.plinthHeight:0));
+  const avr=c.id===avrAssembly?.columnId?{...avrAssembly,inside:showAutomationInternal}:c.id===avrColumn;
   const cutaway=!avr&&c.width===700&&project.settings.form==='2b'&&c.role==='feeder'&&
    installed.length>0&&
    installed.every(({d})=>isModular(d)||catalogCcb(d))&&

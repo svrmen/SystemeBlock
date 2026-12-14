@@ -19,9 +19,16 @@ const text=(g,x,y,w,s,h,id,smart=false)=>{
  const len=[...value].length,sz=Math.min(h,w/(Math.max(1,len)*.65));
  g.text(x+w/2,y,value,sz,smart?'SMART_TEXT':'APPARATUS_MARK',id,true,Math.min(1,w/(len*sz*.86)));
 };
+// Physical geometry stays grouped by the cabinet in CAD. Click targets
+// belong to the owning QF even when an old project has a detached plate.
+function motorTarget(g,item){
+ const key='motor:'+item.deviceId;
+ g.objectLabels?.set(key,'Пуск двигателя · '+(g.objectLabels.get(item.deviceId)||item.deviceId));
+ return key;
+}
 function plateGraphic(g,c,items,x,y,smart=false){
  if(!items.length)return;
- const id=c.id,p=items[0].plate;
+ const id=c.id,p=items[0].plate,firstPart=g.shapes.length;
  const box=(a,b,w,h,k)=>g.rect(x+a,y+b,w,h,k,id);
  box(p.x,p.y,p.w,p.h,smart?'SMART_RACK_FILL':'MOUNT');
  for(const edge of [p.x+12,p.x+p.w-20])box(edge,p.y+9,8,p.h-18,smart?'SMART_FRAME':'JAMB');
@@ -77,14 +84,25 @@ function plateGraphic(g,c,items,x,y,smart=false){
   face(.155,isKm ? .277:.715,.69,h/H,'MCB_CASE');
   text(g,X+W*.17,Y+H*(isKm ? .277:.715)+h/2,W*.66,mark(a),h*.65,id);
   markMotorCad(g,a,firstShape,X,Y);
-  const next=items.filter(q=>q.y>=a.y+H-.001&&q.id!==a.id).map(q=>q.y);
-  if(!g.motorDetailPass&&a.y+H+82<Math.min(p.y+p.h,...next)){
-   text(g,x+p.x+30,Y+H+33,p.w-60,mark(a)+' · '+a.title,26,id);
-   text(g,x+p.x+30,Y+H+66,p.w-60,ratingTag(a),21,id);
+  // On a bottom-fed plate the contactor ends flush against the QF zone.
+  // Mirror both captions as a pair so they never share the same inter-device gap.
+  if(!g.motorDetailPass){
+   const above=a.breaker?.y>=p.y+p.h-.001;
+   const free=above?
+    a.y-Math.max(p.y,...items.filter(q=>q!==a&&q.y+q.h<=a.y+.001).map(q=>q.y+q.h)):
+    Math.min(p.y+p.h,...items.filter(q=>q!==a&&q.y>=a.y+H-.001).map(q=>q.y))-a.y-H;
+   if(free>82){
+    const first=above?Y-66:Y+H+33;
+    text(g,x+p.x+30,first,p.w-60,mark(a)+' · '+a.title,26,id);
+    text(g,x+p.x+30,first+33,p.w-60,ratingTag(a),21,id);
+   }
   }
-  // Identify the specific host column (not the upstream breaker) so the CAD
-  // group and the click target never pull the breaker across to this frame.
-  if(!g.smart)g.rect(X,Y,W,H,'HIT',id);
+ }
+ if(!smart){
+  const target=motorTarget(g,items[0]);
+  for(let i=firstPart;i<g.shapes.length;i++)g.shapes[i].motorTarget=target;
+  g.rect(x+p.x,y+p.y,p.w,p.h,'HIT',target);
+  for(const a of items)g.rect(x+a.x,y+a.y,a.w,a.h,'HIT',target);
  }
 }
 
@@ -141,10 +159,13 @@ export function paintMotorDetails(g,project,model,columnLabel){
    }else text(g,X+W*.15,Y+H*.345,W*.7,q.label,Math.min(16,H*.115),id);
   }
   g.motorDetailPass=true;plateGraphic(g,c,items,x,y);delete g.motorDetailPass;
-  const z=y+Math.max(1900,plate.y+plate.h);
+  // For bottom feeding the breaker can end below its own plate. Keep the
+  // equipment schedule clear of its body and side labels on both projections.
+  const z=y+Math.max(1900,plate.y+plate.h,q?q.y+q.h:0);
   for(const [i,item] of items.entries()){
    text(g,x,z+67+i*108,c.width,mark(item)+' · '+item.title,31,id);
    text(g,x,z+115+i*108,c.width,ratingTag(item),26,id);
+   g.rect(x,z+43+i*108,c.width,95,'HIT',motorTarget(g,item));
   }
   offset+=c.width+170;
  }
@@ -163,6 +184,8 @@ export function paintMotorPlan(g,project,model,left,y){
   const w=right-x,h=Math.max(...items.map(a=>a.d));
   g.rect(X+x,Y,w,h,'DEVICE_CAP',id);
   text(g,X+x+6,Y+h/2,w-12,items.map(mark).join(' / '),Math.min(25,h*.28),id);
+  g.rect(X+p.x,Y-4,p.w,4,'HIT',motorTarget(g,items[0]));
+  g.rect(X+x,Y,w,h,'HIT',motorTarget(g,items[0]));
  }
 }
 
@@ -172,7 +195,7 @@ export function withMotorSolids(p,model){
   const items=group(p,c);if(!items.length)continue;
   const z=plane(items),p1=items[0].plate,x0=mainFrameX(c);
   const block=(a,key,x,y,w,h,near,far)=>solids.push({category:key,id:c.id,motorMount:true,
-   motorPart:a?.id??null,deviceId:a?.deviceId??null,x:x0+x+w/2,y:model.height-y-h/2,
+   motorTarget:'motor:'+items[0].deviceId,motorPart:a?.id??null,deviceId:a?.deviceId??null,x:x0+x+w/2,y:model.height-y-h/2,
    z:(near+far)/2,dep:far-near,w,h});
   block(null,'plate',p1.x,p1.y,p1.w,p1.h,z,z+4);
   for(const a of items){

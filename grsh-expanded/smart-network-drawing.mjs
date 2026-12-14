@@ -1,3 +1,4 @@
+import {cadPath} from './smart-cad-paths.mjs';
 // Orthogonal overlay in the same mm coordinates as smartFacadeDrawing.
 // Network semantics come from planSmartNetwork. No electrical terminals, wire
 // lengths, BOM positions or port numbers are inferred from coordinates here.
@@ -35,7 +36,7 @@ function stroke(g,a,b,layer,id,dash=false){
  const [x,y]=a,[u,v]=b,len=Math.hypot(u-x,v-y);
  if(len<.0001)return;
  if(!dash||len<7){g.line(x,y,u,v,layer,id);return;}
- // CAD exports plain LINE entities. Centre the gaps so both endpoints touch.
+ // SVG preview: centre the gaps so both endpoints touch. DWG uses a native linetype.
  const n=Math.min(120,Math.max(1,Math.round(len/27)));
  for(let i=0;i<=n;i++){
   const t=i?(i-.33)/n:0,z=i<n?(i+.33)/n:1;
@@ -108,7 +109,9 @@ function aliasBoxes(g,nodes,panels,right,top){
   if(y+96>g.frontBounds.bottom){y=top;x+=242;}
   const b={x,y,w:218,h:82};n.bbox=b;n.logical=true;
   const corners=[[x,y],[x+b.w,y],[x+b.w,y+b.h],[x,y+b.h]];
+  const first=g.shapes.length;
   for(let i=0;i<4;i++)stroke(g,corners[i],corners[(i+1)%4],'SMART_RTU',n.id,true);
+  cadPath(g,first,corners,{pitch:27,closed:true,role:'outline'});
   label(g,x+6,y+16,b.w-12,n.title,15,'SMART_HEAD',n.id);
   label(g,x+6,y+42,b.w-12,'SystemeGate',14,'SMART_RTU',n.id);
   label(g,x+6,y+64,b.w-12,'Место не выбрано',13,'SMART_WARN',n.id);
@@ -676,7 +679,11 @@ function connect(g,edge,nodes,find){
  if(broken)for(const t of [u,v])if(t){
   paths.push([t.p,t.q]);endSymbol(g,t,edge.id,layer,filtered);
  }
- for(const pts of paths)for(let i=1;i<pts.length;i++)stroke(g,pts[i-1],pts[i],layer,edge.id,proposed||broken);
+ for(const pts of paths){
+  const first=g.shapes.length;
+  for(let i=1;i<pts.length;i++)stroke(g,pts[i-1],pts[i],layer,edge.id,proposed||broken);
+  cadPath(g,first,pts,{pitch:proposed||broken?27:0});
+ }
  const reason=filtered?'Вне вида':edge.reason==='missingIfm'?'Нет IFM':edge.reason==='ambiguous'?'Выбор GW':
   edge.reason==='invalidGateway'?'Шлюз не назначен':open&&b?.kind==='avr'&&b.status==='missing'?'АВР не выбран':open?'Нет точки':broken?(edge.needsBay?'Нет свободного отсека':'Нет свободного пути'):edge.logicalOnly?'Логика АВР':unplaced?'Без места':proposed?'Проект':'Назначено';
  return {id:edge.id,port:edge.kind,kind:edge.kind,from:edge.from,to:edge.to,layer,segments:paths,
@@ -706,6 +713,11 @@ function drawJacks(g,edges,nodes,drawing){
    label(g,n.bbox.x+5,y,n.bbox.w-10,port?'R'+port:mark[e.kind],9,layer,id);
  }
 }
+function legendLine(g,x,y,layer,dash=false){
+ const first=g.shapes.length,a=[x+10,y],b=[x+62,y];
+ stroke(g,a,b,layer,null,dash);
+ cadPath(g,first,[a,b],{pitch:dash?27:0,role:'legend'});
+}
 function register(g,drawing,baseX,network){
  const W=594,xGap=18,head=412,row=34;
  const capacity=Math.max(1,Math.floor((g.height-head-102)/row)),colCount=Math.ceil(drawing.paths.length/capacity);
@@ -720,19 +732,19 @@ function register(g,drawing,baseX,network){
   const legend=[['ulp','ULP · CCB со своим IFM'],['rtu','Modbus RTU · RS-485 до шлюза'],
    ['tcp','Ethernet · отдельная линия к коммутатору'],['ethercat','EtherCAT · цепь IO200 от ПЛК']];
   for(const [j,[k,s]] of legend.entries()){
-   const y=94+28*j;g.line(x+10,y,x+62,y,ink[k]);
+   const y=94+28*j;legendLine(g,x,y,ink[k]);
    label(g,x+70,y,W-82,s,15,ink[k]);
   }
   if(items.some(p=>p.jumper))label(g,x+4,205,W-8,'SC · перемычка SPC-SC-CM: RTU и 24 В DC',14,'SMART_RTU');
   if(items.some(p=>p.logicalOnly)){
-   g.line(x+10,230,x+62,230,'SMART_CONTROL');
+   legendLine(g,x,230,'SMART_CONTROL');
    label(g,x+70,230,W-82,'АВР · локальная логика, не проводка',15,'SMART_CONTROL');
   }else if(items.some(p=>p.rs485Port!=null)){
    label(g,x+4,230,W-8,'R1 / R2 · RS-485',14,'SMART_RTU');
   }
   for(const [j,s] of ['Сплошная · назначено в проекте','Штрих · проектная связь'].entries()){
    const y=255+j*24;
-   stroke(g,[x+10,y],[x+62,y],'SMART_TEXT',null,!!j);
+   legendLine(g,x,y,'SMART_TEXT',!!j);
    label(g,x+70,y,W-82,s,15,'SMART_TEXT');
   }
   label(g,x+4,303,W-8,'Крест: разрыв · стрелка: вне вида',14,'SMART_MUTED');
@@ -783,7 +795,7 @@ function discreteRegister(g,drawing,network){
    ['di','DI · состояние контакта → вход IO200'],
    ['do','DO · выход IO200 → промежуточное реле → команда']
   ].entries()){
-   const y=96+28*j;g.line(x+10,y,x+62,y,ink[port]);
+   const y=96+28*j;legendLine(g,x,y,ink[port]);
    label(g,x+70,y,W-85,desc,15,ink[port]);
   }
   label(g,x+4,156,W-8,'Обозначения: П = панель, № = модуль после головы станции.',15,'SMART_MUTED');

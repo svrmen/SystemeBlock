@@ -1,11 +1,12 @@
 import {pmPlan} from './smart-pm.mjs';
 import {motorLabel} from './motor-chain.mjs';
 import {motorProduct} from './motor-catalog.mjs';
-import {sections} from './core.mjs';
+import {sections,ifmPlacement} from './core.mjs';
+import {planSmartNetwork} from './smart-network.mjs';
 import {mountLabel} from './catalog.mjs';
 import {article,breakingCapacity} from './references.mjs';
 import {ccbControlPlan,motorRequested} from './smart-remote.mjs';
-import {hasIfmSelection,usesSmartBscm} from './smart-panel.mjs';
+import {hasIfmSelection,usesSmartBscm,signalSchedule} from './smart-panel.mjs';
 import {resolveModularContacts} from './smart-modular.mjs';
 import {isModular,modularReference} from './modular.mjs';
 import {avrControllerName,breakerLabels,conductorMarks,drawMotorPowerBranch,drawing,sourceLead,symbol,tieHalfLength,transformerSymbol} from './drawing.mjs';
@@ -84,9 +85,86 @@ function deviceLabels(g,d,x,y,width,centered=false){
   fittedText(g,value,x,y+i*deviceLabelSpacing,width,10,'TEXT',d.id,centered));
 }
 
-export function surveyParameterRows(p) {
+// Rows 22–29 of the supplied questionnaire refer to the assigned signal
+// sources, not to the mere presence of "Умный щит" or a motor operator.
+export function surveyAutomation(p) {
+ const fields={},marks=[];
+ const result={fields,marks};
+ if(p.settings.smartPanel!==true||!p.columns?.length)return result;
+ const schedule=signalSchedule(p,ifmPlacement(p));
+ const network=planSmartNetwork(p,schedule);
+ const nodes=new Map(network.nodes.map(n=>[n.id,n]));
+ const links=network.links.filter(l=>l.to&&!l.open&&!l.logicalOnly&&!l.projectedOnly&&
+  l.status!=='missing'&&l.qty>0&&nodes.has(l.from)&&nodes.has(l.to));
+ // Work back from the external edge. A local ATS chain, a spare station or a
+ // dangling IFM is not a SCADA route. EtherCAT data returns via its master.
+ const upstream=new Set(links.filter(l=>l.external&&l.kind==='tcp'&&nodes.get(l.to).kind==='scada').map(l=>l.from));
+ if(!upstream.size)return result;
+ const adjacency=new Map();
+ function connect(a,b){
+  if(!adjacency.has(a))adjacency.set(a,[]);
+  adjacency.get(a).push(b);
+ }
+ for(const l of links){
+  if(['rtu','tcp','ethernet','zigbee'].includes(l.kind))connect(l.to,l.from);
+  if(['ethercat','tcp','ethernet'].includes(l.kind))connect(l.from,l.to);
+ }
+ for(const id of upstream)for(const next of adjacency.get(id)??[])upstream.add(next);
+ const devices=new Map(schedule.panels.filter(pl=>pl.id).flatMap(pl=>pl.devices.map(entry=>[entry.d.id,entry])));
+ const extras=new Map(schedule.extras.filter(e=>e.active&&e.panel).map(e=>[e.id,e]));
+ const groups=['Вводы','Секции','Линии','АВР'];
+ const group={incoming:0,tie:1,feeder:2};
+ const collect=()=>({roles:new Set(),ports:new Set()});
+ const ts=collect(),tu=collect(),ti=collect();
+ function add(bucket,role,port){
+  if(Number.isInteger(role))bucket.roles.add(role);
+  bucket.ports.add(port);
+ }
+ for(const l of links){
+  if(!['di','do','rtu','tcp','zigbee'].includes(l.kind)||!upstream.has(l.kind==='di'?l.to:l.from))continue;
+  const n=nodes.get(l.kind==='do'?l.to:l.from);
+  if(n.kind==='avr'){
+   if(!l.avrTelemetry||network.avr?.controller?.surveyConflict)continue;
+   add(ts,3,l.kind);
+   if(l.avrRequest&&network.avr.remoteTargetId===n.extraId)add(tu,3,l.kind);
+   continue;
+  }
+  const entry=devices.get(n.deviceId??n.sourceDeviceId);
+  const extra=extras.get(n.extraId);
+  if(!entry&&!extra||extra?.spec.avr)continue;
+  const role=entry?group[entry.d.role]:extra.type==='km'?2:null;
+  const signals=(l.signals||extra?.spec.signals||'').split(',').map(s=>s.trim());
+  if(signals.includes('ТС'))add(ts,role,l.kind);
+  if(signals.includes('ТУ')&&(!entry?.remote?.blocked||l.contact==='Команда KM'))add(tu,role,l.kind);
+  // PM5302 and the metering releases provide U, I and energy. An unassigned
+  // extra meter supplies a protocol only, never a guessed feeder or phase.
+  if(signals.includes('ТИ')){
+   const full=n.kind==='pm'||['SystemeLogic 5.2E','SystemeLogic 5.3E','SystemeLogic 6.0E','SystemeLogic 6.0H','SystemeLogic X'].includes(entry?.d.trip);
+   add(ti,full?role:null,l.kind);
+  }
+ }
+ if(![ts,tu,ti].some(b=>b.ports.size))return result;
+ fields.scada='Ethernet (Modbus TCP)';
+ const names={di:'сухие контакты',do:'сухие контакты',rtu:'Modbus RTU',tcp:'Modbus TCP',zigbee:'Zigbee'};
+ const mark=(row,col)=>marks.push([row,col]);
+ for(const [key,bucket,rows] of [['signalling',ts,[25]],['remoteControl',tu,[28]],['metering',ti,[31,32,33]]]){
+  const {roles,ports}=bucket;if(!ports.size)continue;
+  const scope=groups.filter((_,i)=>roles.has(i)).join(', ');
+  const interfaces=Object.keys(names).filter(port=>ports.has(port)).map(port=>names[port]).join(', ');
+  fields[key]=[bucket===ti&&scope?'U, I, энергия: '+scope:scope,interfaces].filter(Boolean).join(' · ');
+  for(const row of rows)for(const col of [...roles].sort())mark(row,col);
+  if(ports.has('di')||ports.has('do'))mark(rows[0]+1,0);
+  if(ports.has('rtu'))mark(rows.at(-1)+2,0);
+  // Row 25 has no TCP square: "Другое", not the Profibus DP square.
+  if(ports.has('tcp'))mark(bucket===tu?29:rows.at(-1)+2,2);
+ }
+ return result;
+}
+
+export function surveyParameterRows(p,{includeAutomatic=true}={}) {
  const s=p.settings;
  const v={...surveyDefaults,...p.survey};
+ if(includeAutomatic)for(const [key,value] of Object.entries(surveyAutomation(p).fields))if(!sheetText(v[key]))v[key]=value;
  const parameters=[
   [surveyFields[0][1],v.voltage],
   [surveyFields[1][1],v.frequency],

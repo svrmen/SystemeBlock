@@ -54,6 +54,51 @@ function bentHorizontalStrip(pad,endX,endZ,turn,phase,thickness){
  return parts;
 }
 
+
+// Geometric terminal adapters only, not a workshop bending schedule.
+// Change depth in the clear strip between QF and the nearest edge of HBB;
+// a common elbow at the centre of HBB would cut across the other phases.
+export function directMotorPads(pos,top){
+ const {d,size,x,y,z}=pos,sign=top?1:-1;
+ return Array.from({length:d.poles},(_,phase)=>{
+  if(d.orientation!=='horizontal'){
+   const at=x+(phase-(d.poles-1)/2)*size[0]/d.poles;
+   return {x:at,y:y+sign*size[1]/2,z,at,phase};
+  }
+  const pad=horizontalCcbPad(pos,phase,-1);
+  // Keep the bank nearest HBB inside the bend of the next phase.
+  const at=pad.x-26-32*(top?d.poles-1-phase:phase);
+  return {...pad,at,phase};
+ });
+}
+export function directMotorBranch(pos,top,bankY,main){
+ const sign=top?1:-1,edge=bankY-sign*main.width/2;
+ const pads=directMotorPads(pos,top),pieces=[];
+ const push=(phase,x,y,z,w,h,dep,length,meta={})=>{
+  if(Math.min(w,h,dep,length)>0)
+   pieces.push({x,y,z,w,h,dep,length,phase:phase===3?'N':'L'+(phase+1),...meta});
+ };
+ const adapter=20,t=main.thickness;
+ for(const {x,y,z,at,phase} of pads){
+  const gap=(edge-y)*sign;
+  if(gap<=2*t)return null;
+  // Turn in depth beyond the edge of the mounting plate as well as
+  // beyond the breaker face (the terminals are not all at one level).
+  const plateEdge=pos.y+sign*pos.slotHeight/2;
+  if((edge-plateEdge)*sign<=2*t)return null;
+  const elbow=(plateEdge+edge)/2,contact=edge-sign*t/2;
+  const first=busStripZ(phase),last=busStripZ(phase,main.count-1);
+  if(x!==at)push(phase,(x+at)/2,y,z,Math.abs(x-at),adapter,t,Math.abs(x-at),{terminalBound:true});
+  push(phase,at,(y+elbow)/2,z,adapter,Math.abs(elbow-y),t,Math.abs(elbow-y),{terminalBound:x===at});
+  push(phase,at,elbow,(z+first)/2,adapter,t,Math.abs(first-z)+t,Math.abs(first-z));
+  push(phase,at,(elbow+contact)/2,first,adapter,Math.abs(contact-elbow),t,Math.abs(contact-elbow));
+  push(phase,at,contact,(first+last)/2,adapter,t,last-first+t,last-first+t,{busBound:true});
+ }
+ const mean=k=>pads.reduce((a,b)=>a+b[k],0)/pads.length;
+ const x=mean('x'),at=mean('at'),y=mean('y');
+ return {points:[[x,y],...(at===x?[]:[[at,y]]),[at,bankY]],pieces};
+}
+
 // Visual terminal adapters. Their manufacturing dimensions require mounting drawings.
 export function ccbConnectionSolids(id,points,b,poses,poles,toShaft=false){
  const horizontal=poses.find(q=>q.d.frame.startsWith('CCB')&&q.d.orientation==='horizontal'&&id.endsWith('-'+q.d.id));

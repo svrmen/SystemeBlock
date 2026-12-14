@@ -1,3 +1,4 @@
+import {cadPath} from './smart-cad-paths.mjs';
 import {paintSmartMotors} from './motor-plate-view.mjs';
 // Millimetres, top-down. Same physical solids as elevation(project, 'internal').
 // A signal badge describes a function. Its colour must never select a transport.
@@ -101,7 +102,9 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
   }
  }
  function dashedBox({x,y,w,h},layer,id){
+  const first=g.shapes.length;
   for(const [a,b,c,d] of [[x,y,x+w,y],[x+w,y,x+w,y+h],[x+w,y+h,x,y+h],[x,y+h,x,y]])dash(a,b,c,d,layer,id,18);
+  cadPath(g,first,[[x,y],[x+w,y],[x+w,y+h],[x,y+h]],{pitch:18,closed:true,role:'outline'});
  }
  function path(ctx,id,port,points,{qty=1,target=null,open=false,via='',status=null,...meta}={}){
   const layer=ports[port],coords=points.filter(([x,y],i)=>!i||x!==points[i-1][0]||y!==points[i-1][1]);
@@ -114,6 +117,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
    if(meta.projectedOnly||open&&i===coords.length-1)dash(x,y,u,v,layer,id);
    else line(x,y,u,v,layer,id);
   }
+  cadPath(g,start,coords,{pitch:meta.projectedOnly||open?12:0,openEnd:open});
   if(meta.linkId)for(let i=start;i<g.shapes.length;i++)g.shapes[i].signalId=meta.linkId;
  }
  function chips(x,y,width,keys,size,id){
@@ -669,7 +673,10 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
   ['tcp','Ethernet / TCP'],['ethercat','EtherCAT'],[withNetwork?'ulp':'k',withNetwork?'ULP / связь внутри шкафа':'K / реле']].entries()){
   const x=lx+i%3*fw,y=END+51+Math.floor(i/3)*26;
   if(port==='k')rect({x:x+16,y:y-8,w:22,h:16},'SMART_DO');
-  else line(x+6,y,x+47,y,ports[port]);
+  else {
+   const first=g.shapes.length;line(x+6,y,x+47,y,ports[port]);
+   cadPath(g,first,[[x+6,y],[x+47,y]],{role:'legend'});
+  }
   txt(x+50,y,fw-59,name,14,ports[port]||'SMART_DO');
  }
  txt(lx,END+111,legendW,'Штриховая: проектная связь · открытый конец: связь не назначена',Math.min(16,legendW/42),'SMART_MUTED');

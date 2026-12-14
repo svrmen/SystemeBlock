@@ -6,7 +6,7 @@ import {meterProjection,drawMeter} from './smart-pm-drawing.mjs';
 import {columnLabel,columnWidth} from './core.mjs';
 import {frameParts,mainFrameX} from './cabinet-routing.mjs';
 import {inputEntryName} from './power-source.mjs';
-import {horizontalIntegratedIncomer} from './layout-rules.mjs';
+import {horizontalIntegratedIncomer,sharedIncomerLayout} from './layout-rules.mjs';
 
 const left=150;
 const top=185;
@@ -140,11 +140,12 @@ function breakerFace(g,b,y,interior,d) {
  g.rect(cx-w/2-12,y-h/2-12,w+24,h+24,'HIT',id);
 }
 
-function projectedServices(g,p,model,y,plan) {
+function projectedServices(g,p,model,y,plan,frontTaps=false) {
  const localBusOnly=plan&&!model.routes.some(r=>r.type==='main');
  const feeders=new Set(p.devices.filter(d=>d.role==='feeder').map(d=>d.id));
  for (const b of model.solids) {
   if (b.category!=='copper'&&b.category!=='cable') continue;
+  if (!plan&&Boolean(b.directFeed)!==frontTaps) continue;
   if(plan&&(b.category==='cable'||localBusOnly&&b.routeType==='connection'))continue;
   const layer=b.category==='copper'?'COPPER':feeders.has(b.id)?'FEEDER_CABLE':'CABLE';
   const offset=plan?model.depth-b.z-b.dep/2:model.height-b.y-b.h/2;
@@ -213,6 +214,9 @@ function frontView(g,p,model,devices,mode) {
   if (!inside&&b.category==='cable'&&!busways.has(id)&&y<top) g.rect(x,y,b.w,top-y,'ENTRY',id);
   if (!inside&&b.category==='cable'&&!busways.has(id)&&y+b.h>bottom) g.rect(x,bottom,b.w,y+b.h-bottom,'ENTRY',id);
  }
+ // Show the HBB take-off to the breaker terminals in front of the metal
+ // backing plate, but behind the breaker. Other conductors stay in back.
+ if(inside)projectedServices(g,p,model,top,false,true);
  const sharedEntries=new Set();
  for(const d of p.devices.filter(d=>d.role==='incoming')){
   const body=devices.find(b=>b.id===d.id);
@@ -257,7 +261,10 @@ function frontView(g,p,model,devices,mode) {
    breakerFace(g,b,y,inside,d);
    const extra=b.modularContacts?.reduce((sum,a)=>sum+a.width,0)??0;
    const size=b.modular?Math.min(10,(b.w+extra-2)/Math.max(1,d.name.length*.63)):34;
-   g.text(left+b.x-extra/2,y-b.h/2-(b.modular?11:25),d.name,size,'APPARATUS_MARK',b.id,true);
+   if(inside&&d.motorChain?.directFeed&&model.routes.some(r=>r.directFeed&&r.id==='FEEDER-'+d.id)){
+    const space=300-b.w/2-24;
+    g.text(left+b.x+b.w/2+12+space/2,y+7,d.name,Math.min(size,space/(.72*Math.max(1,d.name.length))),'APPARATUS_MARK',b.id,true);
+   }else g.text(left+b.x-extra/2,y-b.h/2-(b.modular?11:25),d.name,size,'APPARATUS_MARK',b.id,true);
   }
  } else {
   for (const b of model.solids) {
@@ -279,6 +286,12 @@ function frontView(g,p,model,devices,mode) {
   const label=inside?'АВР · '+controller:'АВР';
   const y=inside&&rail?bottom-rail.y+75:bottom-screen.y;
   g.text(left+screen.x,y,label,inside?Math.min(37,830/label.length):42,'APPARATUS_MARK',screen.id,true);
+  // Interaction metadata only: no hit rectangle is exported to CAD.
+  const host=p.columns.find(c=>c.id===screen.id);
+  if(rail&&p.settings.scheme==='two-one'&&(host?.sharedIncomers||model.avrPanel?.columnId===screen.id)){
+   const h=sharedIncomerLayout.avrModules*50;
+   g.avrGrip={id:screen.id,x:left+mainFrameX(host)+30,y:bottom-rail.y-h/2,w:host.width-60,h};
+  }
  }
  // Meter front is visible only on the closed view. Its projected
  // location does not make the PM an internal DIN rail component.

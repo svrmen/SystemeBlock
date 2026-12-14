@@ -185,7 +185,7 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
    const r=canvas.getBoundingClientRect(),x=Math.floor((e.clientX-r.left)*ratio),y=Math.floor((e.clientY-r.top)*ratio);
    const b=shapes[ids[x+y*canvas.width]-1];
    if(b?.door||b?.category==='door')changeDoors(b.door||b);
-   else if(b?.id&&(devs.has(b.id)||devs.has(b.deviceId)||p.columns.some(c=>c.id===b.id)))onSelect(b.deviceId||b.id);
+   else if(b?.id&&(devs.has(b.id)||devs.has(b.deviceId)||p.columns.some(c=>c.id===b.id)))onSelect(b.motorTarget||b.deviceId||b.id);
   }
  };
  canvas.addEventListener('wheel',e=>{

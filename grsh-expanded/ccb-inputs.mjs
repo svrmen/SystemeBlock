@@ -46,7 +46,7 @@ export function ccbEdgeArrangement(p,group){
  return active[0]?.devices.includes(group.first.id)&&active.at(-1)?.devices.includes(group.second.id);
 }
 
-export function ccbGroupRoutes(p,poses){
+export function ccbGroupRoutes(p,poses,directAnchors=new Map()){
  const g=ccbInputGroup(p);if(!g)return [];
  const a=poses.find(q=>q.d.id===g.first.id),b=poses.find(q=>q.d.id===g.second.id),t=poses.find(q=>q.d.id===g.tie.id);if(!a||!b||!t)return [];
  const lower=g.first.supply==='bottom',lowerB=g.second.supply==='bottom';
@@ -57,7 +57,7 @@ export function ccbGroupRoutes(p,poses){
  const out=[],add=(id,points,section,type='connection',device=null,tap=null)=>out.push({id,points,section,type,device,tap});
  const tap=(point,d)=>({x:point[0],y:point[1],poles:d.poles});
  const feederAnchors=section=>poses.filter(q=>q.d.role==='feeder'&&q.d.section===section)
-  .map(q=>q.c.distributionSide?busCompartmentX(q.c,q.c.distributionSide):q.x);
+  .flatMap(q=>directAnchors.get(q.d.id)??[q.c.distributionSide?busCompartmentX(q.c,q.c.distributionSide):q.x]);
  const branch=[a.x,g.small?load:(ap[1]+near[1])/2];
  const inputPoints=g.small?[ap,branch,[t.x,load],far]:[ap,branch,near];
  add('INPUT-'+a.d.id,inputPoints,1,'connection',a.d);
@@ -111,4 +111,3 @@ export function ccbGroupRoutes(p,poses){
  }
  return out;
 }
-

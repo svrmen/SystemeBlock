@@ -129,16 +129,18 @@ function avrBadge(g,p,x,inputs,drive=null){
 export function drawMotorPowerBranch(g,d,x,from,to){
  const chain=d?.role==='feeder'&&d.motorChain;
  if(!chain){g.line(x,from,x,to,'WIRE',d?.id);return;}
- const gap=(to-from)/(chain.starter?3:2),km=from+gap,head=8,id=d.id;
+ const gap=(to-from)/(chain.starter?3:2),km=from+gap,head=8,id='motor:'+d.id;
  g.line(x,from,x,km-head,'WIRE',id);
  g.circle(x,km-head,1.3,'UGO',id);g.circle(x,km+head,1.3,'UGO',id);
  g.line(x,km+head,x-9,km-head,'UGO',id);
  g.text(x+17,km,motorLabel(d,'contactor'),9,'NAME',id);
+ g.rect(x-14,km-12,105,24,'HIT',id);
  if(!chain.starter){g.line(x,km+head,x,to,'WIRE',id);return;}
  const uz=km+gap;
  g.line(x,km+head,x,uz-11,'WIRE',id);g.rect(x-12,uz-11,24,22,'UGO',id);
  g.line(x-7,uz+6,x+7,uz-6,'UGO',id);
  g.text(x+17,uz,motorLabel(d,'starter')+' · УПП',9,'NAME',id);
+ g.rect(x-14,uz-13,105,26,'HIT',id);
  g.line(x,uz+11,x,to,'WIRE',id);
 }
 export function schematic(p){
@@ -227,7 +229,7 @@ export function svg(g) {
    const label='Переместить монтажную плату';
    return `<rect class="s-PLATE_HIT" data-plate="${escape(s.id)}" tabindex="0" role="button" aria-label="${label}" x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}"><title>${label}</title></rect>`;
   }
-  const attrs=`class="s-${s.layer}"${target?` data-object="${escape(s.id)}" tabindex="0" role="button"${title}`:
+  const attrs=`class="s-${s.layer}"${s.motorTarget?' data-motor-part="'+escape(s.motorTarget)+'"':''}${target?` data-object="${escape(s.id)}" tabindex="0" role="button"${title}`:
    s.id&&g.layout?` data-layout-part="${escape(s.id)}"`:''}`;
   if(s.type==='line')return `<line ${attrs} x1="${s.x}" y1="${s.y}" x2="${s.x2}" y2="${s.y2}"/>`;
   if(g.layout&&s.layer==='HIT'&&g.objectLabels?.get(s.id)?.includes(' · слева: ')){
@@ -239,6 +241,11 @@ export function svg(g) {
   const width=s.widthFactor<1?` transform="translate(${s.x} 0) scale(${s.widthFactor} 1) translate(${-s.x} 0)"`:'';
   return `<text ${attrs} x="${s.x}" y="${s.y}" font-size="${s.size}"${alignment}${width}>${escape(s.text)}</text>`;
  });
+ if(g.avrGrip){
+  const {id,x,y,w,h}=g.avrGrip;
+  const label='Переместить сборку АВР · потяните вверх или вниз, либо нажмите ↑ / ↓';
+  elements.push(`<rect class="s-PLATE_HIT s-AVR_GRIP" data-avr="${escape(id)}" tabindex="0" role="button" aria-label="${label}" x="${x}" y="${y}" width="${w}" height="${h}"><title>${label}</title></rect>`);
+ }
  if(g.columnGrip){
   for(const column of g.columnGroups){
    const label=`Переместить раму «${g.objectLabels.get(column.id)}»`;

@@ -33,15 +33,17 @@ export function cableCompartmentX(c){
  return c.cableLeft ? c.x+c.cableLeft/2 : null;
 }
 
-export function prepareCompartments(p,distributionColumns,mixedColumns){
+export function prepareCompartments(p,distributionColumns,mixedColumns,directMotorColumns=new Set()){
  const problems=[];
  for(const c of p.columns){
   const manual=c.compartments??{};
   const distribution=distributionColumns.has(c.id);
   const mixedSide=mixedColumns.get(c.id);
   const rightBay=mixedSide==='right'||!mixedSide&&c.feederBayProfile==='mixed';
-  const distributionBays=mixedSide||rightBay||c.feederBayProfile==='distribution'||
-   distribution&&(c.devices.length>0||c.feederBayProfile!=='bare');
+  // A direct starter is connected from HBB. Ignore stale auto-generated bay
+  // profiles from a previous drag, never the user's explicit compartments.
+  const distributionBays=!directMotorColumns.has(c.id)&&(mixedSide||rightBay||c.feederBayProfile==='distribution'||
+   distribution&&(c.devices.length>0||c.feederBayProfile!=='bare'));
   c.busLeft=manual.busLeft??(distributionBays&&!rightBay?200:0);
   c.busRight=manual.busRight??(rightBay?mixedAcb1BusWidth:0);
   c.cableLeft=manual.cableLeft??0;

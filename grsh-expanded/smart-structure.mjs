@@ -1,3 +1,4 @@
+import {cadPath} from './smart-cad-paths.mjs';
 import {drawing} from './drawing.mjs';
 import {assignmentText} from './smart-discrete.mjs';
 import {confirmedMeterLink,drawMeter,meterNote} from './smart-pm-drawing.mjs';
@@ -345,7 +346,11 @@ export function smartStructureDrawing(network=null){
   const status=e.kind==='zigbee'?'radio':e.open?'open':projected?'projected':'assigned';
   const points=p.points??[{x:xc(a),y:a.y},{x:xc(b??a),y:b?.y??a.y-15}];
   if(status==='radio')rf.push(p);
-  else for(let j=1;j<points.length;j++)line(points[j-1],points[j],layer,projected&&!e.open,e.id);
+  else {
+   const first=g.shapes.length;
+   for(let j=1;j<points.length;j++)line(points[j-1],points[j],layer,projected&&!e.open,e.id);
+   cadPath(g,first,points,{pitch:projected&&!e.open?15:0});
+  }
   if(e.open){const end=points.at(-1);g.circle(end.x,end.y,4,'SMART_WARN',e.id);text(end.x+9,end.y,20,'?',15,'SMART_WARN',false);}
   edges.push({id:e.id,from:e.from,to:e.to,layer,points,open:Boolean(e.open),kind:e.kind,status,
    ...(e.meterId?{meterId:e.meterId,readOnly:true,commandsEnabled:false}:{}),
@@ -409,13 +414,18 @@ export function smartStructureDrawing(network=null){
   const x=LEFT+i*151,y=1035;
   if(kind==='zigbee')radioMark(x+5,y+5);
   else if(kind==='request')g.circle(x+12,y,5,ink[kind]);
-  else g.line(x,y,x+25,y,ink[kind]);
+  else {
+   const first=g.shapes.length;g.line(x,y,x+25,y,ink[kind]);
+   cadPath(g,first,[[x,y],[x+25,y]],{role:'legend'});
+  }
   text(x+33,y,112,label,14,'SMART_TEXT',false);
  }
  text(20,1064,135,'Статус',15,'SMART_TEXT',false);
  for(const [i,label] of ['Сплошная — назначено в проекте','Штриховая — проектная связь','Открытый конец — связь не назначена'].entries()){
   const x=LEFT+410*i,y=1064;
+  const first=g.shapes.length;
   line({x,y},{x:x+55,y},'SMART_TEXT',i===1);
+  cadPath(g,first,[[x,y],[x+55,y]],{pitch:i===1?15:0,role:'legend'});
   if(i===2){g.circle(x+55,y,4,'SMART_WARN');text(x+63,y,14,'?',15,'SMART_WARN',false);}
   text(x+83,y,323,label,14,'SMART_TEXT',false);
  }
