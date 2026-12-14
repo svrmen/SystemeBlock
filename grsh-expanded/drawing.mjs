@@ -1,9 +1,12 @@
+import {modularAuxGeometry} from './smart-modular.mjs';
+import {withDoorMeters} from './smart-pm-drawing.mjs';
 import {writeDxf} from './dxf-writer.mjs';
 import {cabinetProjection} from './layout-drawing.mjs';
 import {sections,requiredInputs,buildCabinetView,mainBus,columnWidth} from './core.mjs';
 import {busLabel,mountLabel} from './catalog.mjs';
 import {isModular,modularReference} from './modular.mjs';
 import {breakingLevel} from './references.mjs';
+import {motorRequested} from './smart-remote.mjs';
 import {inputLinkName} from './power-source.mjs';
 export const escape=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const GOST_A_STYLE={name:'GOST A',font:'GOST_A.TTF'};
@@ -122,10 +125,10 @@ function avrBadge(g,p,x,inputs,drive=null){
  }
 }
 export function schematic(p){
- const secs=sections(p),pitch=p.devices.some(d=>d.role==='feeder'&&d.motor)?162:120,widths=secs.map(s=>Math.max(370,p.devices.filter(d=>d.section===s&&d.role==='feeder').length*pitch+60));const W=widths.reduce((s,w)=>s+w,0)+(secs.length-1)*150+100,g=drawing(W,730);g.text(45,40,p.name,21,'TITLE');g.text(45,65,'Однолинейная схема · 0,4 кВ · УГО ГОСТ 2.755-87',11);let start=50,inputIndex=0;const bounds=[],avrInputs=[];
+ const secs=sections(p),pitch=p.devices.some(d=>d.role==='feeder'&&motorRequested(p,d))?162:120,widths=secs.map(s=>Math.max(370,p.devices.filter(d=>d.section===s&&d.role==='feeder').length*pitch+60));const W=widths.reduce((s,w)=>s+w,0)+(secs.length-1)*150+100,g=drawing(W,730);g.text(45,40,p.name,21,'TITLE');g.text(45,65,'Однолинейная схема · 0,4 кВ · УГО ГОСТ 2.755-87',11);let start=50,inputIndex=0;const bounds=[],avrInputs=[];
  const dev=(d,x,y,role,section,mirrorMotor=false)=>{
   const id=d?.id||`add:${role}:${section}`,controlled=p.settings.avr&&role==='incoming';
-  const motor=Boolean(d&&(d.motor||controlled));
+  const motor=Boolean(d&&(motorRequested(p,d)||controlled));
   g.rect(x-(mirrorMotor?111:20),y-45,mirrorMotor?149:110,96,'HIT',id);
   const drive=symbol(g,x,y,d?.kind||'breaker',id,false,d?.mount||'fixed',motor,d?.poles||p.settings.poles,1,false,mirrorMotor);
   if(controlled&&drive)avrInputs.push(drive);
@@ -179,7 +182,7 @@ export function schematic(p){
   const x=(bounds[0].right+bounds[1].left)/2,y=345,d=p.devices.find(d=>d.role==='tie'),id=d?.id||'add:tie:1';
   g.line(bounds[0].right-10,y,x-tieHalfLength,y,'BUS');g.line(x+tieHalfLength,y,bounds[1].left+10,y,'BUS');
   g.rect(x-60,y-35,120,75,'HIT',id);
-  const drive=symbol(g,x,y,d?.kind||'breaker',id,true,d?.mount||'fixed',Boolean(d&&(d.motor||p.settings.avr)),d?.poles||p.settings.poles);
+  const drive=symbol(g,x,y,d?.kind||'breaker',id,true,d?.mount||'fixed',Boolean(d&&(motorRequested(p,d)||p.settings.avr)),d?.poles||p.settings.poles);
   g.text(x,y-29,d?.name||'+ Секционный',11,'NAME',id,true);
   if(d){
    const [type,trip]=breakerLabels(d);
@@ -207,6 +210,9 @@ export function svg(g) {
   const attrs=`class="s-${s.layer}"${target?` data-object="${escape(s.id)}" tabindex="0" role="button"${title}`:
    s.id&&g.layout?` data-layout-part="${escape(s.id)}"`:''}`;
   if(s.type==='line')return `<line ${attrs} x1="${s.x}" y1="${s.y}" x2="${s.x2}" y2="${s.y2}"/>`;
+  if(g.layout&&s.layer==='HIT'&&g.objectLabels?.get(s.id)?.includes(' · слева: ')){
+   return `<rect ${attrs} x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}"><title>${escape(g.objectLabels.get(s.id))}</title></rect>`;
+  }
   if(s.type==='rect')return `<rect ${attrs} x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}"/>`;
   if(s.type==='circle')return `<circle ${attrs} cx="${s.x}" cy="${s.y}" r="${s.r}"/>`;
   const alignment=s.centered?' text-anchor="middle" dominant-baseline="central"':s.rightAligned?' text-anchor="end"':'';
@@ -245,14 +251,20 @@ function drawingEntities(g) {
 }
 export const dxf2d=g=>groupedDxf(drawingEntities(g),g.columnGroups||[],g.layout?GOST_A_STYLE:undefined);
 export function groupedDxf(entities,columns,textStyle){const blocks=columns.map(c=>({name:'COLUMN_'+c.id,entities:entities.filter(e=>e.group===c.id)})).filter(b=>b.entities.length);const loose=entities.filter(e=>!e.group);for(const b of blocks)loose.push({type:'INSERT',layer:'0',data:[2,b.name,10,0,20,0,30,0]});return writeDxf(loose,blocks,textStyle);}
-export function dxf3d(p,detailEdges={}){const entities=[],g=buildCabinetView(p),line=(a,b,layer,group,color)=>entities.push({type:'LINE',layer,group,color,data:[10,a[0],20,a[1],30,a[2],11,b[0],21,b[1],31,b[2]]}),face=(points,layer,group,color)=>entities.push({type:'3DFACE',layer,group,color,data:points.flatMap((v,i)=>[10+i,v[0],20+i,v[1],30+i,v[2]])});
+export function dxf3d(p,detailEdges={}){const entities=[],g=withDoorMeters(p,buildCabinetView(p)),line=(a,b,layer,group,color)=>entities.push({type:'LINE',layer,group,color,data:[10,a[0],20,a[1],30,a[2],11,b[0],21,b[1],31,b[2]]}),face=(points,layer,group,color)=>entities.push({type:'3DFACE',layer,group,color,data:points.flatMap((v,i)=>[10+i,v[0],20+i,v[1],30+i,v[2]])});
  const panel=(x,y,z,w,h,layer,group,color,edge=7)=>{const v=[[x-w/2,y,z-h/2],[x+w/2,y,z-h/2],[x+w/2,y,z+h/2],[x-w/2,y,z+h/2]];face(v,layer,group,color);for(let i=0;i<4;i++)line(v[i],v[(i+1)%4],layer,group,edge);};
  const button=(x,y,z,r,layer,group,color)=>{const v=Array.from({length:12},(_,i)=>[x+r*Math.cos(i*Math.PI/6),y,z+r*Math.sin(i*Math.PI/6)]);for(let i=0;i<12;i++){line(v[i],v[(i+1)%12],layer,group,color);face([[x,y,z],v[i],v[(i+1)%12],[x,y,z]],layer,group,color);}};
- const cols=p.columns;for(const b of g.solids){if(['door','back','roof'].includes(b.category))continue;
+ const cols=p.columns;for(const b of g.solids.flatMap(s=>s.modularContacts?.length?[s,...modularAuxGeometry(s)]:[s])){if(['door','back','roof'].includes(b.category))continue;
  const owner=cols.find(c=>c.id===b.id||c.devices.includes(b.id))||cols.find(c=>b.x>=c.x&&b.x<c.x+columnWidth(c));
  if(b.category==='device'&&detailEdges[b.id]){for(const [a,z]of detailEdges[b.id])line(a,z,'APPARATUS',owner?.id,7);continue;}
  const pts=[];for(const z of [-1,1])for(const y of [-1,1])for(const x of [-1,1])pts.push([b.x+x*b.w/2,b.z+z*b.dep/2,b.y+y*b.h/2]);
- const fillColor=b.modular&&b.category==='device'?254:{device:8,plate:254,dinRail:253,ifm:250,copper:30,upstream:8,cable:250,avrDisplay:250,avrRed:1,avrGreen:3,avrSwitch:250,avrControl:8,avrRail:254}[b.category];if(fillColor&&b.routeType!=='main')for(const ids of [[0,1,3,2],[4,6,7,5],[0,4,5,1],[2,3,7,6],[0,2,6,4],[1,5,7,3]])face(ids.map(i=>pts[i]),b.category==='device'?'APPARATUS_BODY':b.category.toUpperCase(),owner?.id,fillColor);
+ const fillColor=b.modular&&b.category==='device'?254:{device:8,mcbAux:254,plate:254,dinRail:253,ifm:250,copper:30,upstream:8,cable:250,avrDisplay:250,avrRed:1,avrGreen:3,avrSwitch:250,avrControl:8,avrRail:254,pmBody:8,pmBezel:250,pmScreen:254,pmLed:3,pmButton:8}[b.category];if(fillColor&&b.routeType!=='main')for(const ids of [[0,1,3,2],[4,6,7,5],[0,4,5,1],[2,3,7,6],[0,2,6,4],[1,5,7,3]])face(ids.map(i=>pts[i]),b.category==='device'?'APPARATUS_BODY':b.category.toUpperCase(),owner?.id,fillColor);
+ if(b.category==='mcbAux'){
+  const front=b.z-b.dep/2-1,id=owner?.id,band='MCB_AUX_'+b.kind.toUpperCase(),color={dk:3,sk:30,mx:151}[b.kind];
+  panel(b.x,front,b.y+21,b.w-.6,1.8,band,id,color,color);
+  panel(b.x,front-1,b.y-11.5,b.w-1.6,6,'MCB_AUX_LEVER',id,250);
+  for(const [dx,dy] of b.kind==='mx'?[[-3.85,-30.6],[3.85,-30.6]]:[[0,27.05],[0,-27.05]])button(b.x+dx,front,b.y+dy,2.5,'MCB_SCREW',id,8);
+ }
  if(b.category==='device'){const d=p.devices.find(d=>d.id===b.id),acb=d.frame.startsWith('ACB'),front=b.z-b.dep/2-2,id=owner?.id;
  if(b.modular){
   const step=b.w/b.poles;

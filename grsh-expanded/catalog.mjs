@@ -66,8 +66,12 @@ export function ccbCatalogTrips(d){
  const options=new Set([...f.trips,...f.ratings.flatMap(rating=>deviceTripTypes({...d,rating}))]);
  return [...options].filter(trip=>ccbRatedCurrents({...d,trip}).length);
 }
-export const supportsIfm=d=>FAMILIES[d.frame]?.family==='CCB'&&d.kind==='breaker'&&
+export const supportsIfmTelemetry=d=>FAMILIES[d.frame]?.family==='CCB'&&d.kind==='breaker'&&
  ['SystemeLogic 5.2E','SystemeLogic 5.3E'].includes(d.trip);
+export const supportsIfm=d=>supportsIfmTelemetry(d)||(FAMILIES[d.frame]?.family==='CCB'&&d.kind==='breaker'&&
+ ['TM-D','SystemeLogic 2.2','SystemeLogic 2.3'].includes(d.trip));
+// BSCM occupies one OF and the only SDE position (CCB catalogue, PDF pp. 40, 42, 44).
+export const bscmContactConflict=d=>FAMILIES[d.frame]?.family==='CCB'&&(Boolean(d.sde)||Number(d.of||0)>(['CCB400','CCB630'].includes(d.frame)?3:1));
 // SystemePact CCB, PDF pp. 87–88. Motor trips are separate 3P assemblies.
 export function deviceTripTypes(d){
  const options=FAMILIES[d.frame]?.trips??[];
@@ -78,7 +82,7 @@ export function deviceTripTypes(d){
  return options;
 }
 export function deviceSize(d){if(isModular(d))return modularSize(d);const a=[...(d.customSize||FAMILIES[d.frame].size)];if(d.poles===4&&!d.customSize)a[0]*=4/3;if(d.orientation==='horizontal'&&FAMILIES[d.frame].family!=='ACB')[a[0],a[1]]=[a[1],a[0]];return a;}
-export function deviceIssues(d){if(isModular(d))return modularReference(d)?[]:['Выберите точный референс модульного автомата'];const a=[],f=FAMILIES[d.frame];if(!f)return ['Неизвестный тип аппарата'];if(!f.ratings.includes(d.rating))a.push('Номинал отсутствует в справочнике типоразмера');if(d.kind==='breaker'&&(d.tripRating>d.rating||d.tripRating<=0))a.push('Номинал расцепителя должен быть больше нуля и не выше номинала аппарата');if(d.kind==='breaker'&&!deviceTripTypes(d).includes(d.trip))a.push('Для выбранного номинала нет такого расцепителя. Доступны '+deviceTripTypes(d).join(', '));if(d.comm&&!supportsIfm(d))a.push('IFM в конфигураторе доступен с SystemeLogic 5.2E или 5.3E');if(d.frame==='CCB630'&&d.trip==='TM-D'&&d.rating===630)a.push('TM-D CCB630: в справочнике 500/600 А; 630 А — электронное исполнение');if(d.frame==='CCB400'&&d.trip==='TM-D'&&d.rating===250)a.push('250 А в CCB400 требует проверки электронного исполнения');if(f.family==='ACB'&&d.orientation!=='vertical')a.push('Горизонтальная установка ACB не подтверждена');if(d.frame==='SD'&&d.kind!=='switch')a.push('SD — выключатель-разъединитель');if(!f.mounts.includes(d.mount))a.push('Неподдерживаемое монтажное исполнение');if(d.comm&&f.family==='CCB'&&(d.of||d.sde))a.push('BSCM занимает места OF/SDE. Снимите конфликтующие контакты или уточните комплект');return a;}
+export function deviceIssues(d){if(isModular(d))return modularReference(d)?[]:['Выберите точный референс модульного автомата'];const a=[],f=FAMILIES[d.frame];if(!f)return ['Неизвестный тип аппарата'];if(!f.ratings.includes(d.rating))a.push('Номинал отсутствует в справочнике типоразмера');if(d.kind==='breaker'&&(d.tripRating>d.rating||d.tripRating<=0))a.push('Номинал расцепителя должен быть больше нуля и не выше номинала аппарата');if(d.kind==='breaker'&&!deviceTripTypes(d).includes(d.trip))a.push('Для выбранного номинала нет такого расцепителя. Доступны '+deviceTripTypes(d).join(', '));if(d.comm&&!supportsIfm(d))a.push('Проверьте поддержку IFM выбранным CCB');if(d.frame==='CCB630'&&d.trip==='TM-D'&&d.rating===630)a.push('TM-D CCB630: в справочнике 500/600 А; 630 А — электронное исполнение');if(d.frame==='CCB400'&&d.trip==='TM-D'&&d.rating===250)a.push('250 А в CCB400 требует проверки электронного исполнения');if(f.family==='ACB'&&d.orientation!=='vertical')a.push('Горизонтальная установка ACB не подтверждена');if(d.frame==='SD'&&d.kind!=='switch')a.push('SD — выключатель-разъединитель');if(!f.mounts.includes(d.mount))a.push('Неподдерживаемое монтажное исполнение');if(d.comm&&d.ifmSignals!=='ti'&&bscmContactConflict(d))a.push('BSCM занимает места OF/SDE. Снимите конфликтующие контакты или уточните комплект');return a;}
 export function moduleRule(d,form){
  if(isModular(d))return {m:DIN_ROW_HEIGHT,capacity:1,verified:true,source:'Плата 150 мм · по 100 мм свободно сверху и снизу'};
  const f=FAMILIES[d.frame];if(f.family==='ACB')return {m:Math.ceil((deviceSize(d)[1]+200)/50),capacity:1,verified:false,source:'Отдельная колонна по ТЗ; монтажный запас требует проверки'};
@@ -88,4 +92,3 @@ export function moduleRule(d,form){
  if(small&&form==='2b')return {m:6,capacity:d.poles===3?4:3,verified:['fixed','plug'].includes(d.mount),source:'SystemeBlock 700-60 / SB250, стр.147'};
  return {m:Math.ceil((deviceSize(d)[1]+100)/50),capacity:1,verified:false,source:'Нестандартное размещение: требуется монтажная проверка'};
 }
-

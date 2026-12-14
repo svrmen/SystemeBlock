@@ -1,0 +1,211 @@
+import {escape as E} from './drawing.mjs';
+import {smartFacadeDrawing} from './smart-facade.mjs';
+import {links} from './smart-panel.mjs';
+import {discreteIndex,assignmentText} from './smart-discrete.mjs';
+import {drawingViewport} from './drawing-viewport.mjs';
+import {smartStructureDrawing} from './smart-structure.mjs';
+
+const channels=[
+ ['measure','ТИ','#2364bd','Измерения'],
+ ['states','ТС / DI','#137440','Состояния и входы'],
+ ['commands','ТУ / DO','#a15110','Команды и выходы'],
+ ['ulp','ULP','#5863b2','Аппарат — IFM: отдельный кабель ULP'],
+ ['rtu','RS-485 / RTU','#8737ac','Последовательная сеть'],
+ ['tcp','Ethernet / TCP','#02757d','Верхний уровень'],
+ ['ethercat','EtherCAT','#254cc2','Сеть станций IO'],
+ ['rf','Zigbee','#5c7994','Беспроводная связь, не кабель'],
+ ['avr','Запрос АСУ','#86365a','Запрос к локальному АВР, не прямая команда аппарату'],
+ ['control','Локальный АВР','#555b64','Локальные цепи АВР'],
+ ['mount','Авторасстановка','#087982','Предварительные DIN-рейки и их оборудование'],
+ ['review','Уточнить','#aa5918','Связь или монтаж не подтверждены']
+];
+const map={AVR:'avr',CONTROL:'control',RF:'rf',ULP:'ulp',TI:'measure',MEASURE:'measure',TS:'states',DI:'states',TU:'commands',DO:'commands',RTU:'rtu',TCP:'tcp',ETHERNET:'tcp',ETHERCAT:'ethercat',ECAT:'ethercat',WARN:'review',PENDING:'review',REVIEW:'review'};
+const cat=layer=>String(layer).startsWith('SMART_MOUNT')?'mount':map[String(layer).toUpperCase().replace(/_FILL$/,'').split('_').at(-1)]||'base';
+const pure=layer=>String(layer??'').match(/^[A-Z0-9_]+$/)?.[0]??'BASE';
+const opts={scope:'',hidden:new Set(),id:null,cameras:new Map()};
+export const resetSmartCameras=()=>{opts.cameras.clear();opts.scope='';opts.id=null;};
+const str=x=>String(x??'');
+const pv=(x,fallback=0)=>Number.isFinite(x)?x:fallback;
+const position=p=>[p?.name,p?.section?'секция '+p.section:''].filter(Boolean).join(' · ');
+const sourceName={explicit:'Шлюз назначен вручную, порт уточнить',local:'Единственный местный шлюз, порт уточнить',crossPanel:'IFM в другой панели: подтвердить трассу',missingIfm:'Нет места для IFM: трасса не назначена',invalid:'Назначение недействительно',ambiguous:'Выбрать один из шлюзов',missing:'Шлюз не назначен',unassigned:'Аппарат не размещён'};
+const channelHTML=()=>channels.map(([id,text,c,hint])=>`<button type="button" class="sf-key" data-sf-channel="${id}" title="${E(hint)}" aria-pressed="${!opts.hidden.has(id)}"><i style="--key:${c}"></i>${E(text)}</button>`).join('');
+
+export function smartFacadeHtml(p,model,structure=false){
+ const cabinets=model.panels.filter(q=>q.id);
+ if(!cabinets.length)return '<div class="sf-empty"><strong>Сначала сформируй шкаф</strong><p>Фасад автоматики берёт реальные места из компоновки. Неразмещённые аппараты остаются во вкладке «Сигналы».</p><button data-act="auto">Сформировать щит</button></div>';
+ if(opts.scope&&!cabinets.some(q=>q.id===opts.scope))opts.scope='';
+ return `<section class="sf-root" aria-label="Фасад автоматики"><div class="sf-hero"><div><div class="sf-kicker">НКУ / ВТОРИЧНЫЕ ЦЕПИ</div><h2>${structure?'Структурная схема':'Компоновка автоматики'}</h2><p>${structure?'Верхний уровень, связь и аппараты на одной схеме. Панели идут в порядке компоновки.':'Внутренний вид щита с аппаратами и связями. Нажми на аппарат, контакт или линию DI/DO: подсветятся его связи и модуль.'}</p></div><div class="sf-header-count"><span>ФИЗИЧЕСКИЕ ПАНЕЛИ</span><strong>${cabinets.length}</strong></div></div>
+ <div class="sf-control"><label ${structure?'hidden':''}>Панель <select data-sf-scope><option value="">Весь ряд</option>${cabinets.map(q=>`<option value="${E(q.id)}"${q.id===opts.scope?' selected':''}>${E(position(q))}</option>`).join('')}</select></label><label class="sf-optional"><input type="checkbox" data-sf-hmi ${p.settings.smartHmi===true?'checked':''}> Экран оператора</label><div class="sf-zoom" aria-label="Масштаб"><button type="button" data-sf-zoom="-25" aria-label="Уменьшить">−</button><button type="button" data-sf-zoom="0" title="Сбросить масштаб">100%</button><button type="button" data-sf-zoom="25" aria-label="Увеличить">+</button><button type="button" data-sf-fit title="Вписать фасад в окно">Вписать</button><button type="button" data-sf-width title="Фасад на всю ширину холста">По ширине</button><button type="button" data-sf-clear title="Снять выделение сигналов">Все линии</button><button type="button" data-sf-expand aria-pressed="false">Развернуть</button></div></div>
+ <div class="sf-legend" aria-label="Цвета протоколов и фильтры">${channelHTML()}</div>
+ <div class="sf-wire-key" aria-label="Статус линий"><span><i></i>Назначено в проекте</span><span><i class="dashed"></i>Предварительно / проверить</span><span><i class="open"></i>Связь не назначена</span><span class="sf-no-junction">Пересечение без точки — не соединение</span></div>
+ <div class="sf-body"><div class="sf-canvas" tabindex="0" aria-label="Чертёж. Колесо — масштаб, зажатое колесо — перемещение"><div class="sf-paper zoom-drawing"></div></div><aside class="sf-detail" aria-live="polite"></aside></div>
+ <details class="sf-mount-report" ${structure?'hidden':''}><summary>Авторасстановка оборудования</summary><div data-sf-mount-report></div></details><details class="sf-mount-report"><summary>Проверка сети</summary><div data-sf-net-report></div></details><div class="sf-footer">Колесо — масштаб к курсору · Зажатое колесо — перемещение. Цвет обозначает тип связи, не изоляцию провода. Схема функциональная, не монтажная.</div></section>`;
+}
+// A trace connects a real device ID, a signal in the schedule and its assigned
+// slice. Apparatus labels can repeat, and a mount may still be unconfirmed.
+function traceIndex(g){
+ const sm=g.smart,network=sm.network,links=new Map(),devices=new Map(),nodes=new Map((network?.nodes??[]).map(n=>[n.id,n]));
+ const bind=(key,id)=>{
+  if(!key)return;
+  if(!devices.has(key))devices.set(key,new Set());
+  devices.get(key).add(id);
+ };
+ for(const e of network?.links??[]){
+  if(e.kind==='tcp'&&e.meterId&&!e.open){
+   const meter=nodes.get(e.from),peer=nodes.get(e.to);
+   if(meter?.kind==='pm'&&meter.interface==='tcp'&&peer?.kind==='switch'&&e.commandsEnabled===false){
+    links.set(e.id,{deviceId:meter.id,contact:meter.label+' · Modbus TCP → '+peer.label,ioId:peer.id});
+    for(const key of [meter.id,meter.sourceDeviceId,peer.id])bind(key,e.id);
+   }
+   continue;
+  }
+  if(!['di','do'].includes(e.kind))continue;
+  const source=nodes.get(e.kind==='di'?e.from:e.to),io=nodes.get(e.kind==='di'?e.to:e.from);
+  const primary=source?.deviceId??source?.cardId??e.deviceId;
+  const contact=[source?.label,e.contact,assignmentText(e,network)].filter(Boolean).join(' · ');
+  links.set(e.id,{deviceId:primary,contact,ioCardId:e.ioCardId,ioId:io?.id});
+  for(const key of [primary,source?.id,io?.id,io?.cardId,e.ioCardId,io?.panelId?'io:'+io.panelId:null])bind(key,e.id);
+  if(e.ioCardId){
+   const id='tie:'+e.kind+':'+e.ioCardId;
+   links.set(id,{deviceId:e.ioCardId,contact:e.ioRef+' · связь с группой '+e.kind.toUpperCase(),ioCardId:e.ioCardId});
+   for(const key of [primary,source?.id,io?.id,io?.cardId,e.ioCardId,'io:'+io.panelId])bind(key,id);
+  }
+ }
+ return {links,devices};
+}
+function showTrace(paper,index,id){
+ const selected=index.devices.get(id);
+ for(const el of paper.querySelectorAll('[data-sf-wire]')){
+  const on=!!selected?.has(el.dataset.sfWire);
+  el.style.opacity=!selected||on?'1':'.16';
+  el.style.strokeWidth=on?'2.6px':'var(--sf-trace-width,1.3px)';
+ }
+ for(const hit of paper.querySelectorAll('[data-sf-focus]')){
+  const key=hit.dataset.sfFocus;
+  const target=selected&&[...selected].some(k=>{
+   const e=index.links.get(k);return e?.ioCardId===key||e?.ioId===key;
+  });
+  hit.classList.toggle('selected',key===id||!!target);
+ }
+}
+
+function shapesSVG(g,selected,index){
+ const esc=E;
+ const core=g.shapes.map(s=>{
+  if(['HIT','COLUMN_HIT','BUSHIT','SHEET_BORDER'].includes(s.layer))return '';
+  const token=pure(s.layer),k=cat(token),base=`class="sf-el sf-${s.type} ${esc(token)}" data-sf-layer="${k}"${opts.hidden.has(k)?' style="display:none"':''}`;
+  if(s.type==='line'&&(s.layer==='SMART_DI'||s.layer==='SMART_DO'||s.layer==='SMART_TCP')){
+   const key=s.signalId??s.id,entry=index.links.get(key);
+   if(entry)return '<line '+base+' data-sf-wire="'+esc(key)+'" x1="'+pv(s.x)+'" y1="'+pv(s.y)+'" x2="'+pv(s.x2)+'" y2="'+pv(s.y2)+'" cursor="pointer"><title>'+esc(entry.contact)+'</title></line>';
+  }
+  if(s.type==='line')return `<line ${base} x1="${pv(s.x)}" y1="${pv(s.y)}" x2="${pv(s.x2)}" y2="${pv(s.y2)}"/>`;
+  if(s.type==='rect')return `<rect ${base} x="${pv(s.x)}" y="${pv(s.y)}" width="${Math.max(0,pv(s.w))}" height="${Math.max(0,pv(s.h))}"/>`;
+  if(s.type==='circle')return `<circle ${base} cx="${pv(s.x)}" cy="${pv(s.y)}" r="${Math.max(0,pv(s.r))}"/>`;
+  if(s.type==='text'){
+   const a=s.centered?'middle':s.rightAligned?'end':'start';const text=esc(s.text),sz=Math.max(8,pv(s.size,14));const t=s.widthFactor&&s.widthFactor<0.98?` textLength="${Math.max(1,str(s.text).length*sz*(Array.isArray(g.smart?.edges) ? .62 : .75)*s.widthFactor)}" lengthAdjust="spacingAndGlyphs"`:'';
+   return `<text ${base} x="${pv(s.x)}" y="${pv(s.y)}" font-size="${sz}" text-anchor="${a}" dominant-baseline="central"${t}>${text}</text>`;
+  }
+  return '';
+ }).join('');
+ const cards=(g.smart?.cards??[]).flatMap(c=>{
+  const b=c.bbox??c.bounds??c;const id=c.id??c.deviceId;if(!id||![b.x,b.y,b.w,b.h].every(Number.isFinite)||b.w<=0||b.h<=0)return [];
+  return `<rect tabindex="0" role="button" aria-label="${esc(c.title??c.name??c.position??id)}" data-sf-focus="${esc(id)}" class="sf-hit${id===selected?' selected':''}" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" vector-effect="non-scaling-stroke"><title>${esc([c.name??c.title??c.position??id,...(Array.isArray(c.signals)?c.signals:[]),c.panelId].filter(Boolean).join(' · '))}</title></rect>`;
+ }).join('');
+ const contacts=(g.smart.contacts??[]).map(c=>{
+  const b=c.bbox,name=[g.objectLabels?.get(c.deviceId),({dk:'ДК',sk:'СК',mx:'MX'})[c.key],c.ref].filter(Boolean).join(' · ');
+  return '<rect data-sf-contact="'+esc(c.deviceId)+'" class="sf-hit" x="'+pv(b.x)+'" y="'+pv(b.y)+'" width="'+pv(b.w)+'" height="'+pv(b.h)+'" vector-effect="non-scaling-stroke"><title>'+esc(name)+'</title></rect>';
+ }).join('');
+ const width=Math.max(1,pv(g.width,1)),height=Math.max(1,pv(g.height,1));
+ return `<svg role="group" aria-label="Чертёж умного щита" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${core}${cards}${contacts}</svg>`;
+}
+function details(p,m,id,scope,scene){
+ const card=id?(scene?.smart?.cards??[]).find(c=>(c.id??c.deviceId)===id):null;
+ const all=m.panels.filter(q=>q.id&&(!scope||q.id===scope));
+ const panel=all.find(q=>q.id===card?.panelId)??all.find(q=>q.devices.some(a=>a.d.id===id))??all[0];
+ const a=panel?.devices.find(x=>x.d.id===id)??panel?.devices.find(x=>x.rows.length)??panel?.devices[0];
+ const cap=m.routing?.panels.find(x=>x.id===panel?.id);const badge=a?.rows?.flatMap(r=>str(r.signals).match(/ТИ|ТС|ТУ/g)||[])??[];
+ const route=cap?.routes.find(x=>x.deviceId===a?.d.id);
+ const live=scene?.smart?.network?.byDevice?.[a?.d.id];const liveText=live?.gatewayLabel?[live.gatewayLabel,live.gatewayRef,live.status==='estimate'?'проектный':'выбран в проекте',live.crossPanel?'межпанельная линия':'',[1,2].includes(live.port)?'P'+live.port+' (проектный), адрес уточнить':'порт и адрес уточнить'].filter(Boolean).join(' · '):'';
+ const sig=map;const keys=[...new Set(badge)];
+ const chip=k=>`<span class="sf-chip sf-chip-${({ТИ:sig.TI,ТС:sig.TS,ТУ:sig.TU})[k]}">${k}</span>`;
+ const counts=cap?`<div class="sf-counts"><div><span>DI</span><strong>${cap.di}</strong><small>с запасом ${cap.diRequired}</small></div><div><span>DO</span><strong>${cap.do}</strong><small>с запасом ${cap.doRequired}</small></div><div><span>RTU</span><strong>${cap.rtu}</strong><small>с запасом ${cap.rtuRequired}</small></div></div>`:'';
+ const jump=(key,label)=>'<button type="button" class="sf-edit" data-sf-focus="'+E(key)+'">'+E(label)+'</button>';
+ if(card?.kind==='pm'&&card.meter){
+  const pm=card.meter,sm=scene.smart;
+  const edge=(sm.networkDrawing?.paths??sm.edges??[]).find(e=>e.meterId===pm.id&&!e.open);
+  const target=edge&&sm.network.nodes.find(n=>n.id===edge.to&&n.kind==='switch');
+  const route=target&&pm.port==='tcp'?'RJ45 → '+target.label+' · проект. Без IFM и шлюза.':'Не назначено. Проверьте сеть и место на двери.';
+  const measurements=(pm.measurements??[]).map(t=>'<div class="sf-signal"><b>'+E(t)+'</b></div>').join('');
+  return '<div class="sf-detail-top"><span class="sf-kicker">ПРИБОР НА ДВЕРИ</span><h3>'+E(position(panel))+'</h3></div>'+
+   '<div class="sf-detail-device"><div class="sf-apparatus"><div><span>ИЗМЕРЕНИЯ ВВОДА</span><strong>'+E(card.name)+'</strong><small>'+
+   E(pm.series+' · '+pm.position)+'</small></div>'+chip('ТИ')+'</div><div class="sf-signal"><b>'+E(pm.interface)+' · только чтение</b><small>'+E(route)+'</small></div>'+
+   measurements+'<p class="sf-note">'+E(card.supplyNote)+'</p><p class="sf-note">'+E((pm.ct?.qty?pm.ct.qty+' ТТ · вторичный ток '+pm.ct.secondaryA+' А. ':'')+
+   'Коэффициент и класс ТТ требуют расчёта. Питание по проекту: '+pm.supplyPlan+'.')+'</p>'+jump(pm.deviceId,'Автомат '+pm.position)+'</div>';
+ }
+ if(card&&card.kind!=='device'&&!card.panelId){
+  const rows=(card.rows??[]).map(r=>'<div class="sf-signal"><b>'+E(r.name)+'</b><small>'+E([r.via,r.signals].filter(Boolean).join(' · '))+'</small></div>').join('');
+  return '<div class="sf-detail-top"><span class="sf-kicker">ВЕРХНИЙ УРОВЕНЬ</span><h3>'+E(card.name)+'</h3></div><div class="sf-detail-device">'+rows+'</div>';
+ }
+ if(!panel)return '<h3>Нет размещённых аппаратов</h3>';
+ if(card&&card.kind&&card.kind!=='device'){const list=(card.rows??[]).map(r=>'<div class="sf-signal"><b>'+E(r.name||r.signals)+'</b><small>'+E([r.signals,links[r.port]??r.port,r.via].filter(Boolean).join(' · '))+'</small></div>').join('');return '<div class="sf-detail-top"><span class="sf-kicker">В КОМПОНОВКЕ</span><h3>'+E(position(panel))+'</h3>'+counts+'</div><div class="sf-detail-device"><div class="sf-apparatus"><div><span>ОБОРУДОВАНИЕ</span><strong>'+E(card.name??card.title??card.id)+'</strong></div></div>'+list+(card.supplyNote?'<p class="sf-note">'+E(card.supplyNote)+'</p>':'')+((card.physical===false||card.provisional)?'<p class="sf-route">Место предварительное. Проверь крепление, доступ и трассы.</p>':'')+'</div>';}
+ const find=discreteIndex(scene?.smart?.network);
+ const address=r=>{
+  if(!a||!['di','do'].includes(r.port))return '';
+  const shown=find(a.d.id,r).map(e=>assignmentText(e,scene.smart.network)).filter(Boolean);
+  return shown.length?'<small><strong>'+E(shown.join(' / '))+'</strong></small>':'';
+ };
+ const meter=(scene?.smart?.cards??[]).find(c=>c.kind==='pm'&&c.sourceDeviceId===a?.d.id);
+ const remote=a?.remote;
+ const control=remote?.projectedOnly?'<p class="sf-route"><b>ТУ · только резерв</b><br>'+E(remote.reasons.join(' '))+'</p>':
+  remote?.automated?'<div class="sf-signal"><b>Автоматическое ТУ · 2 DO</b><small>'+E([remote.motor?.ref,'ВКЛ и ОТКЛ через реле','Проверить блокировки и обратную связь'].filter(Boolean).join(' · '))+'</small></div>':'';
+ const entries=(meter?jump(meter.id,'Измерения · '+meter.name):'')+control+(a?.rows.map(r=>`<div class="sf-signal"><b>${E(r.contactKey?r.name:r.signals||r.name)} <span>${E(links[r.port]??r.port)}</span></b><small>${E(r.via||r.name)}${r.ifmPanelName?' · '+E(r.ifmPanelName):''}</small>${address(r)}</div>`).join('')??'');
+ return `<div class="sf-detail-top"><span class="sf-kicker">В КОМПОНОВКЕ</span><h3>${E(position(panel))}</h3>${counts}</div>
+ <div class="sf-detail-device">${a?`<div class="sf-apparatus"><div><span>АППАРАТ</span><strong>${E(a.d.name)}</strong><small>${E([a.d.frame,a.d.rating?a.d.rating+' А':'',a.d.trip].filter(Boolean).join(' · '))}</small></div><div class="sf-badges">${keys.map(chip).join('')}</div></div>${entries||'<p class="sf-note">У этого аппарата сигналы пока не заданы.</p>'}${route?`<p class="sf-route">${E(liveText||sourceName[route.status]||route.status)}${!liveText&&route.gatewayRef?' · '+E(route.gatewayRef):''}</p>`:''}<button type="button" class="sf-edit" data-sf-edit="${E(a.d.id)}">Настроить аппарат</button>`:'<p class="sf-note">В панели нет силовых аппаратов. Состав станции и отдельные КМ показаны на фасаде.</p>'}</div>`;
+}
+export function bindSmartFacade(root,p,model,{deviceDialog,change,structure=false}={}){
+ if(!root)return;
+ const expand=root.querySelector('[data-sf-expand]');
+ const paper=root.querySelector('.sf-paper'),detail=root.querySelector('.sf-detail'),canvas=root.querySelector('.sf-canvas');if(!paper||!detail)return;
+ let scene,viewport,events,index;
+ const refresh=(redraw=true)=>{
+  const scope=structure?'':opts.scope;
+  if(redraw){
+   const physical=smartFacadeDrawing(p,{model,withNetwork:true,...(scope?{panelIds:[scope]}:{})});
+   scene=structure?smartStructureDrawing(physical.smart.network):physical;
+  }
+  if(!scene)return;
+  index=traceIndex(scene);paper.innerHTML=shapesSVG(scene,opts.id,index);
+  showTrace(paper,index,opts.id);
+  if(canvas){
+   events?.abort();events=new AbortController();
+   const key=structure?'structure':scope||'facade';
+   if(!opts.cameras.has(key))opts.cameras.set(key,{});
+   viewport=drawingViewport(canvas,scene,opts.cameras.get(key),events.signal,true,{inset:40,onScale:scale=>{paper.style.setProperty('--sf-trace-width',Math.max(.45,Math.min(1.6,scale*2.15))+'px');const b=root.querySelector('[data-sf-zoom="0"]');if(b)b.textContent=Math.round(100*scale)+'%';}});
+  }
+  detail.innerHTML=details(p,model,opts.id,scope,scene);
+  const panelSummary=root.querySelector('[data-sf-mount-report]');const m=scene.smart?.mounting;if(panelSummary&&m){const visible=m.rails.filter(r=>!opts.scope||r.panelId===opts.scope);const pending=m.unplaced.filter(r=>!opts.scope||r.panelId===opts.scope);panelSummary.parentElement.querySelector('summary').textContent='Авторасстановка: '+visible.length+' реек, '+pending.length+' на проверку';panelSummary.innerHTML='<p>Реек предложено: '+visible.length+' · запас '+m.reservePct+'%. Это проверка габаритов, не монтажное согласование.</p>'+visible.map(r=>'<div>'+E(r.panelId)+' · '+E(r.type.toUpperCase())+' · '+r.slot+'М'+(r.sharedIfm?' · общая с IFM':'')+' · занято '+(r.totalOccupiedMM??r.occupiedMM)+' мм, запас '+r.reserveMM+' мм'+(r.clearanceMM?' · зазоры '+r.clearanceMM+' мм ('+[r.gapMM,r.clearance.left,r.clearance.right].filter(Boolean).join(' + ')+') · всего '+r.spanMM+' из '+r.railW+' мм':'')+(r.separateSupplySpace?' · БП и клеммы отдельно':'')+'</div>').join('')+(pending.length?'<p><b>Оставлено на проверку:</b></p>'+pending.map(x=>'<div>'+E(x.name)+' · '+E(x.reason)+'</div>').join(''):'');}
+  const networkSummary=root.querySelector('[data-sf-net-report]'),network=scene.smart?.network;if(networkSummary&&network){const counts=network.links.filter(x=>!x.open).reduce((z,x)=>(z[x.kind]=(z[x.kind]||0)+1,z),{});const open=network.links.filter(x=>x.open).length;const issues=[...new Set([...(network.warnings??[]),...(network.columnRouting?.warnings??[]),...(scene.smart?.warnings??[]),...(scene.smart?.networkDrawing?.warnings??[])])];networkSummary.parentElement.querySelector('summary').textContent='Проверка сети: '+issues.length+' замечаний';networkSummary.innerHTML='<p>Связи на схеме: ULP '+(counts.ulp||0)+' · RTU '+(counts.rtu||0)+' · Ethernet '+((counts.tcp||0)+(counts.ethernet||0))+' · EtherCAT '+(counts.ethercat||0)+' · без назначения '+open+'</p>'+issues.map(x=>'<div>'+E(x)+'</div>').join('');}
+ };
+ refresh();
+ function selectHit(id){opts.id=id;detail.innerHTML=details(p,model,id,structure?'':opts.scope,scene);showTrace(paper,index,id);}
+ root.addEventListener('change',e=>{
+  if(e.target.matches('[data-sf-hmi]')){change?.(project=>{project.settings.smartHmi=e.target.checked;});return;}
+  if(structure||!e.target.matches('[data-sf-scope]'))return;opts.scope=e.target.value;opts.id=null;refresh();
+ });
+ root.addEventListener('click',e=>{
+  const wire=e.target.closest('[data-sf-wire]');
+  if(wire){selectHit(index.links.get(wire.dataset.sfWire)?.deviceId??null);return;}
+  const contact=e.target.closest('[data-sf-contact]');
+  if(contact){selectHit(contact.dataset.sfContact);return;}
+  const hit=e.target.closest('[data-sf-focus]');if(hit){selectHit(hit.dataset.sfFocus);return;}
+  const b=e.target.closest('button');if(!b)return;
+  if(b.hasAttribute('data-sf-clear')){selectHit(null);return;}
+  if(b.hasAttribute('data-sf-expand')){const active=root.classList.toggle('sf-expanded');b.setAttribute('aria-pressed',String(active));b.textContent=active?'Свернуть':'Развернуть';requestAnimationFrame(()=>root.querySelector('[data-sf-fit]')?.click());return;}
+  if(b.hasAttribute('data-sf-width')){viewport?.fit(true);return;}
+  if(b.hasAttribute('data-sf-fit')){viewport?.fit();return;}
+  if(b.dataset.sfZoom!==undefined){const dz=Number(b.dataset.sfZoom);if(dz)viewport?.step(dz>0?1.25:.8);else viewport?.fit();return;}
+  if(b.dataset.sfChannel){const key=b.dataset.sfChannel;opts.hidden.has(key)?opts.hidden.delete(key):opts.hidden.add(key);b.setAttribute('aria-pressed',String(!opts.hidden.has(key)));for(const el of paper.querySelectorAll('[data-sf-layer="'+key+'"]'))el.style.display=opts.hidden.has(key)?'none':'';}
+  if(b.dataset.sfEdit){const d=p.devices.find(x=>x.id===b.dataset.sfEdit);if(d)deviceDialog?.(d);}
+ });
+ root.addEventListener('keydown',e=>{if(e.key==='Escape'&&root.classList.contains('sf-expanded')){e.preventDefault();expand?.click();return;}const el=e.target.closest('[data-sf-focus]');if(el&&['Enter',' '].includes(e.key)){e.preventDefault();selectHit(el.dataset.sfFocus);}});
+}

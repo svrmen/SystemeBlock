@@ -1,0 +1,816 @@
+// Orthogonal overlay in the same mm coordinates as smartFacadeDrawing.
+// Network semantics come from planSmartNetwork. No electrical terminals, wire
+// lengths, BOM positions or port numbers are inferred from coordinates here.
+import {confirmedMeterLink} from './smart-pm-drawing.mjs';
+import {drawHardware} from './smart-hardware-art.mjs';
+const ink={avr:'SMART_CONTROL',avrControl:'SMART_CONTROL',avrRequest:'SMART_AVR',di:'SMART_DI',do:'SMART_DO',ulp:'SMART_ULP',rtu:'SMART_RTU',tcp:'SMART_TCP',ethernet:'SMART_TCP',ethercat:'SMART_ECAT'};
+const mark={avr:'АВР',avrControl:'АВР',avrRequest:'Запрос',ulp:'ULP',rtu:'RTU',tcp:'TCP',ethernet:'ETH',ethercat:'ECAT'};
+const topDevice=n=>['switch','plc','hmi','scada'].includes(n?.kind)||
+ (n?.kind==='avr'&&(!n.panelId||!n.cardId));
+const lan=e=>e.kind==='tcp'||e.kind==='ethernet';
+const clean=s=>String(s??'').replace(/[\x00-\x1f\x7f]/g,' ').replace(/[–—]/g,'-').replace(/\s+/g,' ').trim();
+const short=(s,fallback='')=>{s=clean(s);return s.length>22||/smart-[\w-]{12,}|^\[|\.{3}/i.test(s)?fallback:s||fallback;};
+const cx=b=>b.x+b.w/2,cy=b=>b.y+b.h/2,rx=b=>b.x+b.w,by=b=>b.y+b.h;
+const sort=(a,b)=>a-b;
+const uniq=a=>[...new Set(a)].sort(sort);
+const valid=b=>b&&[b.x,b.y,b.w,b.h].every(Number.isFinite)&&b.w>0&&b.h>0;
+const pointEq=([x,y],[u,v])=>x===u&&y===v;
+function simplify(points){
+ const out=[];
+ for(const p of points){
+  if(out.length&&pointEq(p,out.at(-1)))continue;
+  const a=out.at(-2),b=out.at(-1);
+  if(a&&((a[0]===b[0]&&b[0]===p[0])||(a[1]===b[1]&&b[1]===p[1]))){
+   out.pop();if(pointEq(a,p))continue;
+  }
+  out.push(p);
+ }
+ return out;
+}
+function label(g,x,y,w,s,size=15,layer='SMART_TEXT',id=null){
+ const value=clean(s);if(!value||w<=0)return;
+ g.text(x+w/2,y,value,size,layer,id,true,Math.min(1,w/(size*.9*value.length)));
+}
+function stroke(g,a,b,layer,id,dash=false){
+ const [x,y]=a,[u,v]=b,len=Math.hypot(u-x,v-y);
+ if(len<.0001)return;
+ if(!dash||len<7){g.line(x,y,u,v,layer,id);return;}
+ // CAD exports plain LINE entities. Centre the gaps so both endpoints touch.
+ const n=Math.min(120,Math.max(1,Math.round(len/27)));
+ for(let i=0;i<=n;i++){
+  const t=i?(i-.33)/n:0,z=i<n?(i+.33)/n:1;
+  g.line(x+(u-x)*t,y+(v-y)*t,x+(u-x)*z,y+(v-y)*z,layer,id);
+ }
+}
+function drawBadge(g,b,n){
+ const {x,y,w,h}=b,id=n.id,k=n.kind,layer=k==='avr'?'SMART_CONTROL':'SMART_TCP';
+ const titles={plc:'SystemePLC S250',switch:'SystemeSwitch',hmi:'SystemeHMI SGU',scada:'АСУ здания',avr:'АВР'};
+ const roles={plc:'ПЛК · сбор данных',switch:'Коммутатор Ethernet',hmi:'Панель оператора',scada:'Верхний уровень',avr:'Контроллер АВР'};
+ const status=n.status==='missing'?'Выбрать модель':n.proposed||n.status!=='existing'?(k==='hmi'?'Опция · уточнить':'Предложение'):'В проекте';
+ g.rect(x,y,w,h,'SMART_CARD_FILL',id);
+ const iconW=Math.min(80,w*.25);
+ drawHardware(g,k,{x:x+9,y:y+11,w:iconW,h:h-22},n);
+ const t=(at,s,size,l)=>label(g,x+iconW+18,y+h*at,w-iconW-26,s,size,l,id);
+ t(.22,short(n.label,titles[k]),17,'SMART_HEAD');t(.52,roles[k],14,layer);
+ t(.8,status,12,n.status==='missing'?'SMART_WARN':'SMART_MUTED');
+}
+function upper(g,nodes,left,right,top,height,connections){
+ // Keep the EtherCAT master on the same side as its first IO station.
+ // Otherwise its uplink would needlessly cut through the entire Ethernet star.
+ const firstIO=g.smart.network?.links.find(e=>e.kind==='ethercat'&&nodes.some(n=>n.kind==='plc'&&n.id===e.from));
+ const target=g.smart.network?.nodes.find(n=>n.id===firstIO?.to);
+ const firstBox=g.smart.cards.find(c=>c.id===target?.cardId&&c.panelId===target.panelId)?.bbox??
+  g.smart.panels.find(p=>p.id===target?.panelId)?.ioBox;
+ const order=['avr','plc','switch','hmi','scada'];
+ if(valid(firstBox)&&cx(firstBox)>(left+right)/2)order.reverse();
+ const list=nodes.slice().sort((a,b)=>order.indexOf(a.kind)-order.indexOf(b.kind));
+ const positions=new Map();
+ if(!list.length)return positions;
+ const gap=58,h=Math.min(94,height-22),w=Math.max(238,Math.min(330,(right-left-gap*(list.length-1))/list.length));
+ const dims=list.map(n=>n.kind==='switch'?Math.max(w,Math.min(850,connections*12)):w);
+ const overall=dims.reduce((s,v)=>s+v,0)+gap*(list.length-1);
+ let x=left+Math.max(0,(right-left-overall)/2);
+ for(const [i,n] of list.entries()){
+  const b={x,y:top+12,w:dims[i],h};drawBadge(g,b,n);positions.set(n.id,b);x+=b.w+gap;
+ }
+ return positions;
+}
+function visibleNode(n,cards,panels,upperBoxes){
+ const panel=panels.get(n.panelId),same=c=>c.panelId===n.panelId;
+ let card=cards.find(c=>n.cardId&&c.id===n.cardId&&same(c));
+ if(!card&&n.headerCardId)card=cards.find(c=>c.id===n.headerCardId&&same(c));
+ if(!card&&['device','ifm'].includes(n.kind))card=cards.find(c=>same(c)&&c.kind===n.kind&&n.deviceId&&c.deviceId===n.deviceId);
+ if(!card&&n.uid)card=cards.find(c=>c.kind==='planned'&&same(c)&&c.uid===n.uid);
+ if(!card&&n.kind==='gateway'&&n.gatewayId){
+  const found=cards.filter(c=>same(c)&&c.kind==='planned'&&c.gatewayId===n.gatewayId);
+  if(found.length===1)card=found[0];
+  if(!card)card=cards.find(c=>same(c)&&c.kind==='gateway'&&c.extraId===n.gatewayId&&(c.qty??1)===1);
+ }
+ if(!card&&n.kind==='io')card=cards.find(c=>same(c)&&c.kind==='io');
+ const bbox=upperBoxes.get(n.id)??card?.bbox??(n.kind==='io'?panel?.ioBox:null);
+ const q=panel?'П'+(panel.index+1)+' · ':'';
+ const gateway=panel?.gateways?.find(o=>o.id===n.gatewayId);
+ const title=n.kind==='device'?q+short(card?.name,short(n.label,n.deviceId||'Аппарат')):
+  n.kind==='ifm'?short(card?.name,short(n.label,q+'IFM')):
+  n.kind==='gateway'?q+short(gateway?.tag,short(n.label,n.gatewayRef||'GW')):
+  n.kind==='io'?q+short(n.label,'IO200'):
+  n.kind==='avr'?q+short(n.label,n.status==='missing'?'АВР · выбрать модель':'Контроллер АВР'):
+  topDevice(n)?({plc:'ПЛК S250',switch:'SystemeSwitch',hmi:'HMI SGU',scada:'АСУ здания'})[n.kind]:
+  q+short(n.label,short(card?.ref,'Прибор'));
+ // A logical card above/below the row is a callout, not a mounting location.
+ return {...n,bbox,card,title,offView:!!(n.panelId&&!panel),logical:n.kind==='avr'?!card?.physical:!card?.physical&&!topDevice(n)};
+}
+function aliasBoxes(g,nodes,panels,right,top){
+ // Unmounted proposals live outside the cabinet, never on a fictitious rail.
+ let x=right+18,y=top;
+ for(const n of nodes.values()){
+  if(n.kind!=='gateway'||n.offView||n.status!=='estimate'||valid(n.bbox)||!panels.has(n.panelId))continue;
+  if(y+96>g.frontBounds.bottom){y=top;x+=242;}
+  const b={x,y,w:218,h:82};n.bbox=b;n.logical=true;
+  const corners=[[x,y],[x+b.w,y],[x+b.w,y+b.h],[x,y+b.h]];
+  for(let i=0;i<4;i++)stroke(g,corners[i],corners[(i+1)%4],'SMART_RTU',n.id,true);
+  label(g,x+6,y+16,b.w-12,n.title,15,'SMART_HEAD',n.id);
+  label(g,x+6,y+42,b.w-12,'Предложение GW',14,'SMART_RTU',n.id);
+  label(g,x+6,y+64,b.w-12,'Место не выбрано',13,'SMART_WARN',n.id);
+  y+=106;right=Math.max(right,rx(b));
+ }
+ return right;
+}
+
+// Keep protocol lines clear of equipment and labels. Do not mask bad routes
+// by just painting opaque cards over them; CAD entities are exported separately.
+function barriers(g,nodes){
+ const boxes=[];
+ const add=(b,id,margin=3)=>{if(valid(b))boxes.push({l:b.x-margin,t:b.y-margin,r:rx(b)+margin,b:by(b)+margin,id});};
+ for(const c of g.smart.cards)add(c.bbox,c.id,c.kind==='ifm'?3.5:2.5);
+ for(const n of nodes.values())if(!n.card&&valid(n.bbox))add(n.bbox,n.id);
+ for(const s of g.shapes){
+  if(s.type==='text'){
+   const h=Math.max(8,s.size)*1.17,w=Math.max(8,s.size)*.9*s.text.length*(s.widthFactor||1);
+   if(boxes.some(a=>a.id===s.id&&a.l<=s.x&&s.x<=a.r&&a.t<=s.y&&s.y<=a.b))continue;
+   add({x:s.x-w/2,y:s.y-h/2,w,h},null,2.1);
+  }else if(s.type==='rect'&&['SMART_DI_FILL','SMART_DO_FILL','SMART_TCP_FILL','SMART_CONTACT'].includes(s.layer)){
+   if(!boxes.some(a=>a.l<s.x&&a.t<s.y&&a.b>by(s)&&a.r>rx(s)))add(s,null);
+  }
+ }
+ return boxes;
+}
+const isClear=(a,b,boxes,except=null)=>!boxes.some(o=>(!except||o.id!==except)&&
+ Math.min(a[0],b[0])<o.r&&Math.max(a[0],b[0])>o.l&&Math.min(a[1],b[1])<o.b&&Math.max(a[1],b[1])>o.t);
+function preferred(a,b,edge){
+ if(topDevice(a)){
+  if(topDevice(b)){
+   if([a.kind,b.kind].includes('scada')&&Math.abs(cx(a.bbox)-cx(b.bbox))>450)return 'top';
+   return cx(a.bbox)<cx(b.bbox)?'right':'left';
+  }
+  return 'bottom';
+ }
+ if(edge.binding)return a.kind==='ioAlias'?'top':'bottom';
+ // A freestanding GW receives the RTU on its right and sends Ethernet left.
+ // Mirror the exits on an IFM rail, so the adjacent IFM has a direct bridge.
+ // These are drawing jacks, not inferred real pin or socket locations.
+ if(a.kind==='gateway'&&!a.logical){
+  if(lan(edge))return a.sharedIfm?'right':'left';
+  if(edge.kind==='rtu')return a.sharedIfm?'left':'right';
+ }
+ if(a.kind==='avr')return topDevice(b)?'top':'bottom';
+ if(edge.kind==='rtu'&&a.bbox&&b?.bbox&&((a.sharedIfm&&b.kind==='ifm')||(b.sharedIfm&&a.kind==='ifm'))&&
+    Math.abs(cy(a.bbox)-cy(b.bbox))<8&&Math.abs(cx(a.bbox)-cx(b.bbox))-a.bbox.w/2-b.bbox.w/2<34)
+  return cx(a.bbox)<cx(b.bbox)?'right':'left';
+ if(a.kind==='ifm')return edge.kind==='ulp'?'bottom':'top';
+ if(!b?.bbox)return a.kind==='io'?'bottom':'top';
+ if(a.kind==='gateway'&&edge.kind==='rtu'&&b.kind==='ifm'&&Math.abs(cy(a.bbox)-cy(b.bbox))<8)return 'top';
+ if(a.kind==='gateway'&&edge.kind==='rtu'&&b.kind==='device')return 'bottom';
+ if(a.kind==='io'&&a.logical)return 'bottom';
+ return cy(a.bbox)<cy(b.bbox)?'bottom':'top';
+}
+const sides={top:[0,-1],bottom:[0,1],left:[-1,0],right:[1,0]};
+function lead(rec,boxes,bounds){
+ const {node,side,rank,total,edge}=rec,b=node.bbox;
+ const fraction=(rank+1)/(total+1);
+ const d=node.kind==='ifm'?1.8:0; // native IFM is 99.53 mm high, web outline 96
+ const stretch=.5+(fraction-.5)*(topDevice(node)?.82:.95);
+ // DO leaves a motor through its lower-right quadrant; take its ULP
+ // cable down on the left so the two paths never leave on top of each other.
+ const f=node.kind==='device'&&total===1&&side==='bottom'&&node.card?.do?.22:
+  node.kind==='device'&&total===1&&(node.card?.di||node.card?.do)?.78:
+  node.kind==='gateway'&&(side==='left'||side==='right')?.22:stretch;
+ const gw=node.kind==='gateway'&&!node.logical;
+ const jackY=gw&&lan(edge)?b.y+b.h*(node.sharedIfm?.76:.22):
+  gw&&edge.kind==='rtu'?cy(b)+(node.sharedIfm?-22:22)+(rank-total+1)*13:null;
+ const aisle=side==='right'&&node.kind==='gateway'&&node.sharedIfm?
+  Math.max(0,...boxes.filter(t=>t.id===null&&t.b<b.y&&t.b>b.y-15&&t.l<rx(b)&&t.r>rx(b)).map(t=>t.r-rx(b)+8)):0;
+ const dis=aisle|| (edge.jumper?9:topDevice(node)?10:node.kind==='device'?12:node.kind==='ifm'&&edge.kind==='rtu'?16:8);
+ const alternatives=[side,...Object.keys(sides).filter(k=>k!==side)];
+ for(const s of alternatives){
+  const [dx,dy]=sides[s];
+  // The inside end of the bank is reserved for its association with
+  // the actual module. Never reuse any of its individual signal entries.
+  const bank=edge.binding&&node.kind==='ioAlias'&&s==='top';
+  const space=bank?node.bindingSpace:0;
+  const bx=edge.kind==='di'?rx(b)-space-5+space*f:b.x+5+space*f;
+  const p=[bank?bx:dx?cx(b)+dx*b.w/2:b.x+b.w*f,dy?cy(b)+dy*(b.h/2+d):
+    jackY??(edge.kind==='rtu'&&dx?cy(b)-22:b.y+b.h*f)];
+  for(const dist of [s===side?dis:8,6,4]){
+   const q=[p[0]+dx*dist,p[1]+dy*dist];
+   if(q[0]<bounds.l||q[0]>bounds.r||q[1]<bounds.t||q[1]>bounds.b)continue;
+   if(isClear(p,q,boxes,node.card?.id||node.id))return {p,q,side:s};
+  }
+ }
+ return null;
+}
+function attach(edges,nodes,boxes,bounds){
+ const groups=new Map();
+ for(const e of edges)for(const [k,other] of [['a','b'],['b','a']]){
+  const n=nodes.get(e[k]),peer=nodes.get(e[other]);if(!valid(n?.bbox)||n.offView)continue;
+  const side=preferred(n,peer,e);
+  const key=JSON.stringify([n.id,side]);
+  if(!groups.has(key))groups.set(key,[]);
+  const sameRail=n.kind==='gateway'&&n.sharedIfm&&peer?.kind==='ifm'&&valid(peer.bbox)&&Math.abs(cy(n.bbox)-cy(peer.bbox))<8;
+  const near=!!(sameRail&&Math.abs(cx(n.bbox)-cx(peer.bbox))-n.bbox.w/2-peer.bbox.w/2<34);
+  let order=valid(peer?.bbox)?cx(peer.bbox):cx(n.bbox);
+  // A short jumper faces its own neighbour, even if the second terminal
+  // continues to a gateway in another cabinet on that same side.
+  if(n.kind==='ifm'&&e.jumper)order=order<cx(n.bbox)?-Infinity:Infinity;
+  if(n.kind==='device'&&e.kind==='rtu'&&peer?.kind==='gateway'&&!peer.logical)
+   order=peer.sharedIfm?-Infinity:Infinity;
+  groups.get(key).push({edge:e,node:n,side,key:k+'Lead',near,order});
+ }
+ for(const group of groups.values()){
+  group.sort((a,b)=>Number(a.near)-Number(b.near)||a.order-b.order);
+  group.forEach((v,i)=>{v.edge[v.key]=lead({...v,rank:i,total:group.length},boxes,bounds);});
+ }
+}
+
+
+// Plan sibling CCB cords together, before reserving the grid for other networks.
+// A bundle is a graphic convention, NOT one daisy-chained cable: each path keeps
+// its real apparatus ID, IFM ID and individual endpoints. No reassignment here.
+function planUlpBundles(edges,nodes,panels,boxes,bounds,existing){
+ const groups=new Map(),fixed=[];
+ const addFixed=points=>{for(let i=1;i<points.length;i++)fixed.push(span(points[i-1],points[i]));};
+ function span([x,y],[u,v]){
+  return {h:y===v,l:Math.min(x,u),r:Math.max(x,u),t:Math.min(y,v),b:Math.max(y,v)};
+ }
+ // Only perpendicular intersections count; overlapping collinear strokes are
+ // never accepted. Keep a little white space even next to an adjacent bundle.
+ function cost(a,b){
+  if(a.h===b.h){
+   const overlap=a.h?Math.min(a.r,b.r)-Math.max(a.l,b.l):Math.min(a.b,b.b)-Math.max(a.t,b.t);
+   const gap=a.h?Math.abs(a.t-b.t):Math.abs(a.l-b.l);
+   return (overlap>=0&&gap<.01)||(overlap>4&&gap<5)?Infinity:0;
+  }
+  return a.l<=b.r&&a.r>=b.l&&a.t<=b.b&&a.b>=b.t?1:0;
+ }
+ for(const e of existing)addFixed(e.points);
+ for(const e of edges){
+  const a=nodes.get(e.a),b=nodes.get(e.b);
+  if(e.kind!=='ulp'||e.open||e.status==='missing'||a?.kind!=='device'||b?.kind!=='ifm'||
+     a.offView||b.offView||!valid(a.bbox)||!valid(b.bbox)||!e.aLead||!e.bLead||
+     !panels.has(a.panelId)||!panels.has(b.panelId)){
+   for(const lead of [e.aLead,e.bLead])if(lead)addFixed([lead.p,lead.q]);
+   continue;
+  }
+  const key=JSON.stringify([a.panelId,b.panelId,b.railSlot,b.bbox.y]);
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push({e,a,b,s:a.bbox,t:b.bbox});
+ }
+ for(const [key,items] of groups){
+  const n=items.length;
+  if(n<2)continue;
+  items.sort((a,b)=>cx(a.t)-cx(b.t));
+  const {a,b}=items[0],source=panels.get(a.panelId).bbox,host=panels.get(b.panelId).bbox;
+  const left=Math.max(bounds.l,Math.min(source.x,host.x)+8),right=Math.min(bounds.r,Math.max(rx(source),rx(host))-8);
+  const x1=Math.min(...items.map(q=>Math.min(q.s.x,q.t.x))),x2=Math.max(...items.map(q=>Math.max(rx(q.s),rx(q.t))));
+  const minY=Math.min(...items.map(q=>Math.min(q.s.y,q.t.y)))-160,maxY=Math.max(...items.map(q=>Math.max(by(q.s),by(q.t))))+160;
+  const obstacles=boxes.filter(o=>o.l<right&&o.r>left&&o.t<maxY&&o.b>minY);
+  const occupied=fixed.filter(o=>o.l<right&&o.r>left&&o.t<maxY&&o.b>minY);
+  const rows=items.map(({s})=>items.filter(q=>Math.abs(cy(q.s)-cy(s))<Math.min(q.s.h,s.h)*.5));
+  const targetY=by(items[0].t)+1.8;
+  let best=null;
+  // Outer conductors start at the outermost feeder and wrap around their
+  // neighbours. Ranks are derived from actual rail coordinates, not QF names.
+  search:for(const pitch of [8,6])for(const side of [1,-1]){
+   const start=side===1?x2+18:x1-18;
+   const sideOf=o=>(side===1?o.r+9:o.l-9);
+   const xs=uniq([start,...obstacles.map(sideOf),...occupied.map(sideOf)])
+    .filter(x=>side*(x-start)>=0&&x+Math.min(0,side*(n-1)*pitch)>=left&&x+Math.max(0,side*(n-1)*pitch)<=right)
+    .sort((a,b)=>(a-b)*side);
+   for(const base of xs)for(const mode of ['side','top','bottom']){
+    if(mode==='side'&&rows.some(r=>r.length>1))continue;
+    for(const lead of mode==='side'?[0]:[16,28,44,62])for(const foot of [14,24,36]){
+     const paths=[],segments=[];
+     let score=0,intersections=0,validPlan=true;
+     for(const [i,item] of items.entries()){
+      const {s,t,a,b}=item,rank=side===1?n-i-1:i;
+      const trunk=base+side*rank*pitch,tail=targetY+foot+rank*pitch;
+      const row=rows[i],above=mode==='top',dir=above?-1:1;
+      const at=mode==='side'?[side===1?rx(s):s.x,cy(s)]:[cx(s),above?s.y:by(s)];
+      const rowEdge=above?Math.min(...row.map(q=>q.s.y)):Math.max(...row.map(q=>by(q.s)));
+      const rowRank=row.filter(q=>side*(cx(q.s)-cx(s))>0).length;
+      const y=mode==='side'?at[1]:rowEdge+dir*(lead+rowRank*pitch);
+      const points=simplify([at,[at[0],y],[trunk,y],[trunk,tail],[cx(t),tail],[cx(t),targetY]]);
+      if(points.length<4||y<bounds.t||y>bounds.b||tail>bounds.b){validPlan=false;break;}
+      const lines=[];
+      for(let j=1;j<points.length;j++){
+       const part=span(points[j-1],points[j]),except=j===1?a.card?.id??a.id:j===points.length-1?b.card?.id??b.id:null;
+       if(!isClear(points[j-1],points[j],obstacles,except)){validPlan=false;break;}
+       for(const old of segments)intersections+=cost(part,old);
+       for(const old of occupied)score+=cost(part,old)*500;
+       if(!Number.isFinite(score+intersections)){validPlan=false;break;}
+       score+=part.r-part.l+part.b-part.t+44;
+       lines.push(part);
+      }
+      if(!validPlan)break;
+      segments.push(...lines);paths.push({points,trunk,tail,rank});
+     }
+     if(!validPlan)continue;
+     score+=intersections*1000000+(8-pitch)*50*n;
+     if(!best||score<best.score)best={score,paths,side,pitch,intersections};
+     // The first completely clear right-hand run avoids adding individual
+     // detours to save just a few millimetres. Use the same conventions on
+     // subsequent panels of the row.
+     if(!intersections&&score<Infinity&&pitch===8&&side===1)break search;
+    }
+   }
+  }
+  if(!best)continue; // the obstacle-aware point router remains authoritative
+  for(const [i,{e}] of items.entries()){
+   const {points,trunk,tail,rank}=best.paths[i];
+   e.bundle={key,side:best.side===1?'right':'left',pitch:best.pitch,trunk,tail,rank,size:n,intersections:best.intersections};
+   e.bundlePoints=points;
+   addFixed(points);
+  }
+ }
+}
+
+// The top row is a star, never a horizontal bus. Sort by the *available*
+// risers, not by panel number: a DIN label or a ULP bundle can move a riser
+// to the other side of a switch port. On either side, the longest run goes
+// nearest the switch. Each following trace turns earlier, under that run.
+// No panel ID, Modbus address or actual switch port is assigned by this step.
+function planEthernetFan(edges,nodes,panels,boxes,bounds,fixed){
+ const groups=new Map();
+ for(const e of edges){
+  const a=nodes.get(e.a),b=nodes.get(e.b);
+  const star=lan(e)&&b?.kind==='switch';
+  const local=e.kind==='avr'&&e.logicalOnly&&b?.kind==='avr'&&!!b.card;
+  if(!(star||local)||e.open||!e.aLead||!e.bLead||a?.offView||b?.offView||topDevice(a)||
+     e.bLead.side!=='bottom'||e.status==='missing')continue;
+  if(!groups.has(b))groups.set(b,[]);
+  groups.get(b).push({e,a,s:e.aLead,t:e.bLead});
+ }
+ const tracks=[];
+ for(const line of fixed)for(let i=1;i<line.points.length;i++){
+  const [x,y]=line.points[i-1],[u,v]=line.points[i];
+  tracks.push({vertical:x===u,l:Math.min(x,u),r:Math.max(x,u),t:Math.min(y,v),b:Math.max(y,v)});
+ }
+ for(const [sw,items] of [...groups].sort(([a],[b])=>Number(a.kind==='avr')-Number(b.kind==='avr'))){
+  if(items.length>32)continue; // large imports use the bounded grid router
+  const bottom=by(sw.bbox),first=bottom+(sw.kind==='avr'?14:22),used=[],ready=[];
+  const X=uniq([...boxes.flatMap(o=>[o.l-7,o.r+7]),...tracks.filter(o=>o.vertical).flatMap(o=>[o.l-8,o.l+8])]);
+  items.sort((a,b)=>a.s.q[0]-b.s.q[0]);
+  for(const item of items){
+   const {a,s,t}=item,[sx,sy]=s.q,tx=t.p[0],p=panels.get(a.panelId)?.bbox;
+   if(sy<=first+8)continue;
+   const lo=Math.max(bounds.l,p&&sx>=p.x&&sx<=rx(p)?p.x+5:bounds.l,s.side==='right'?sx:bounds.l);
+   const hi=Math.min(bounds.r,p&&sx>=p.x&&sx<=rx(p)?rx(p)-5:bounds.r,s.side==='left'?sx:bounds.r);
+   const score=x=>Math.abs(sx-x)+.32*Math.abs(tx-x)+(Math.abs(x-tx)<.01?0:30);
+   const candidates=uniq([sx,tx,...X]).filter(x=>x>=lo&&x<=hi).sort((a,b)=>score(a)-score(b));
+   let best=Infinity;
+   for(const x of candidates){
+    let cost=score(x);
+    if(cost>=best)break;
+    if(used.some(v=>Math.abs(v-x)<10)||!isClear(s.q,[x,sy],boxes)||!isClear([x,sy],[x,first],boxes))continue;
+    const l=Math.min(x,sx),r=Math.max(x,sx);
+    for(const z of tracks){
+     if(z.vertical){
+      if(z.t<sy&&z.b>first&&Math.abs(z.l-x)<5){cost=Infinity;break;}
+      if(z.l>=l&&z.l<=r&&z.t<=sy&&sy<=z.b)cost+=52;
+     }else{
+      if(z.l<r&&z.r>l&&Math.abs(z.t-sy)<5){cost=Infinity;break;}
+      if(z.t>first&&z.t<sy&&z.l<=x&&x<=z.r)cost+=52;
+     }
+    }
+    if(cost<best){best=cost;item.x=x;}
+   }
+   if(Number.isFinite(best)){used.push(item.x);ready.push(item);}
+  }
+  // Anchor a riser directly below the switch whenever its neighbours
+  // still fit. Pack the remaining ports monotonically with a minimum pitch.
+  ready.sort((a,b)=>a.x-b.x);
+  const ports=ready.map(a=>a.t.p[0]).sort(sort);
+  const inset=9;
+  let portPitch=Math.min(22,(sw.bbox.w-2*inset)/Math.max(1,ready.length-1));
+  // On a star without a PLC the switch may now sit near the leftmost
+  // riser. Keep that run straight if all jacks still fit 10 mm apart.
+  const pitches=ready.map(({x},i)=>x<sw.bbox.x+inset||x>rx(sw.bbox)-inset?0:Math.min(
+   i?(x-sw.bbox.x-inset)/i:Infinity,
+   i<ready.length-1?(rx(sw.bbox)-inset-x)/(ready.length-1-i):Infinity
+  )).filter(x=>x>=10);
+  if(pitches.length)portPitch=Math.min(portPitch,Math.max(...pitches));
+  let prev=sw.bbox.x+inset-portPitch;
+  for(const [i,item] of ready.entries()){
+   const lo=prev+portPitch,hi=rx(sw.bbox)-inset-portPitch*(ready.length-i-1);
+   const target=item.x>=lo&&item.x<=hi?item.x:ports[i];
+   item.dest=prev=Math.min(hi,Math.max(lo,target));
+  }
+  const laneCount=Math.max(1,ready.filter(v=>v.x<v.dest).length,ready.filter(v=>v.x>v.dest).length);
+  const pitch=Math.min(16,(sw.kind==='avr'?42:82)/Math.max(1,laneCount-1));
+  if(pitch<6)continue;
+  const left=ready.filter(a=>a.x<a.dest),right=ready.filter(a=>a.x>a.dest).reverse();
+  for(const item of ready){
+   const {x,dest,s,t,e}=item,straight=x===dest;
+   const level=straight?null:(x<dest?left:right).indexOf(item);
+   const y=straight?first:first+level*pitch;
+   if(y>=s.q[1]||!isClear([x,y],[dest,y],boxes)||!isClear([dest,y],[dest,bottom+5],boxes))continue;
+   const points=simplify([s.p,s.q,[x,s.q[1]],[x,y],[dest,y],[dest,bottom]]);
+   t.p=[dest,bottom];t.q=[dest,bottom+10];
+   e.fan={riser:x,landing:dest,straight,lane:straight?null:y};
+   e.fanPoints=points;
+   // Subsequent groups (e.g. SR2's local AVR links) cannot reuse the same
+   // vertical or horizontal track as this Ethernet run.
+   for(let i=1;i<points.length;i++){
+    const [x,y]=points[i-1],[u,v]=points[i];
+    tracks.push({vertical:x===u,l:Math.min(x,u),r:Math.max(x,u),t:Math.min(y,v),b:Math.max(y,v)});
+   }
+  }
+ }
+}
+
+// Route the association to a real I/O slice as a short local fold before
+// the inter-cabinet buses. A shortcut is accepted only with no obstacles,
+// label intersections, common runs or crossing of the confirmed dry combs.
+// If the route is blocked, the original grid router remains authoritative.
+function planBindings(edges,boxes,fixed){
+ const runs=[];
+ function segment([x,y],[u,v]){
+  return {h:y===v,l:Math.min(x,u),r:Math.max(x,u),t:Math.min(y,v),b:Math.max(y,v)};
+ }
+ const parts=pts=>pts.slice(1).map((b,j)=>segment(pts[j],b));
+ for(const item of fixed)runs.push(...parts(item.points));
+ for(const e of edges)if(!e.binding&&!e.bundlePoints&&!e.fanPoints)
+  for(const p of [e.aLead,e.bLead])if(p)runs.push(segment(p.p,p.q));
+ const clash=(s,r)=>s.h===r.h?
+   s.h?Math.abs(s.t-r.t)<5&&s.r>r.l&&r.r>s.l:Math.abs(s.l-r.l)<5&&s.b>r.t&&r.b>s.t:
+   s.r>=r.l&&r.r>=s.l&&s.b>=r.t&&r.b>=s.t;
+ // The inside bend is the leftmost source for left-going slices,
+ // but the rightmost for right-going slices. Channel order never changes.
+ const rank=e=>{
+  const [s,t]=e.kind==='di'?[e.bLead,e.aLead]:[e.aLead,e.bLead];
+  return s&&t?(s.p[0]<t.p[0]?-s.p[0]:s.p[0]):0;
+ };
+ for(const e of edges.filter(e=>e.binding).sort((a,b)=>rank(a)-rank(b))){
+  const di=e.kind==='di';
+  const low=di?e.aLead:e.bLead,top=di?e.bLead:e.aLead;
+  if(!low||!top||low.side!=='top'||top.side!=='bottom')continue;
+  const [x,y]=top.q,[tx,ty]=low.q;
+  if(ty<=y+12)continue;
+  const turns=uniq([y+4,ty-4,(y+ty)/2,...boxes.flatMap(o=>[o.b+8,o.t-8]),...runs.flatMap(o=>[o.b+8,o.t-8])]);
+  for(const turn of turns){
+   if(turn<y+4||turn>ty-4)continue;
+   const candidate=[top.q,[x,turn],[tx,turn],low.q];
+   if(candidate.slice(1).some((b,j)=>!isClear(candidate[j],b,boxes)))continue;
+   const route=simplify([top.p,...candidate,low.p]);
+   const lines=parts(route);
+   if(lines.some(s=>runs.some(r=>clash(s,r))))continue;
+   e.bindingPoints=di?route.reverse():route;
+   runs.push(...lines);fixed.push({points:e.bindingPoints,port:e.kind});break;
+  }
+ }
+}
+
+// Compressed rectilinear grid. The centre of each padded obstacle is sampled,
+// so a long move between neighbouring coordinates cannot jump over a label.
+// A* costs favour few bends, independent traces and perpendicular crossings.
+function router(bounds,boxes,edges,existing){
+ const xs=[bounds.l,bounds.r],ys=[bounds.t,bounds.b];
+ for(const o of boxes){xs.push(o.l,(o.l+o.r)/2,o.r);ys.push(o.t,(o.t+o.b)/2,o.b);}
+ for(const e of edges)for(const t of [e.aLead,e.bLead])if(t){
+  const [x,y]=t.q;xs.push(x,t.p[0]);ys.push(y,t.p[1]);
+  if(!e.jumper){xs.push(x-6,x+6);ys.push(y-6,y+6);}
+ }
+ for(const a of existing)for(const [x,y] of a.points){xs.push(x);ys.push(y);}
+ const X=uniq(xs.filter(v=>v>=bounds.l&&v<=bounds.r)),Y=uniq(ys.filter(v=>v>=bounds.t&&v<=bounds.b));
+ const w=X.length,h=Y.length,N=w*h;
+ const xi=new Map(X.map((v,i)=>[v,i])),yi=new Map(Y.map((v,i)=>[v,i]));
+ // Oversized/invalid imports must not reserve unbounded browser memory.
+ if(!N||N>1800000)return (a,b)=>isClear(a,b,boxes)&&(a[0]===b[0]||a[1]===b[1])?[a,b]:null;
+ const dry=new Uint8Array(N);
+ const solid=new Uint8Array(N),occ=new Uint8Array(N*2),cross=new Uint8Array(N);
+ const dist=new Float64Array(2*N),tree=new Int32Array(2*N),stamp=new Uint32Array(2*N);
+ let route=0;
+ for(const o of boxes){
+  const x1=o.l<bounds.l?0:xi.get(o.l)+1,x2=o.r>bounds.r?w:xi.get(o.r);
+  const y1=o.t<bounds.t?0:yi.get(o.t)+1,y2=o.b>bounds.b?h:yi.get(o.b);
+  if(x1>=x2||y1>=y2||![x1,x2,y1,y2].every(Number.isFinite))continue;
+  for(let y=y1;y<y2;y++)solid.fill(1,y*w+x1,y*w+x2);
+ }
+ function record(points,isDry=false){
+  for(let i=1;i<points.length;i++){
+   const [x,y]=points[i-1],[u,v]=points[i];
+   const a=xi.get(x)+w*yi.get(y),b=xi.get(u)+w*yi.get(v);
+   if(!Number.isFinite(a+b)||(x!==u&&y!==v))continue;
+   const vert=x===u,step=vert?w:1;
+   const values=vert?X:Y,base=vert?xi.get(x):yi.get(y),coord=values[base];
+   let low=base,high=base;
+   while(low&&coord-values[low-1]<5)low--;
+   while(high+1<values.length&&values[high+1]-coord<5)high++;
+   for(let j=Math.min(a,b);j<Math.max(a,b);j+=step){
+    for(let q=low;q<=high;q++)occ[j+(vert?N:0)+(q-base)*(vert?1:w)]=1;
+    cross[j]|=vert?2:1;
+    if(isDry){
+     dry[j]|=vert?2:1;
+     dry[j+step]|=vert?2:1;
+    }
+   }
+  }
+ }
+ existing.forEach(e=>record(e.points,e.port==='di'||e.port==='do'));
+ for(const e of edges)for(const t of [e.aLead,e.bLead])if(t)record([t.p,t.q]);
+ function find(a,b,bridge,upstream,binding,ethercat){
+  if(bridge){
+   // Last IFM and its gateway on one DIN rail: turn in the narrow gap
+   // between them, not across the whole row of modules or through its label.
+   const x=a[0]+Math.sign(b[0]-a[0])*Math.min(11,Math.abs(a[0]-b[0])/2),p=[x,a[1]],q=[x,b[1]];
+   if(isClear(a,p,boxes)&&isClear(p,q,boxes)&&isClear(q,b,boxes)){
+    record([a,p,q,b]);return [a,p,q,b];
+   }
+  }
+  const start=xi.get(a[0])+w*yi.get(a[1]),goal=xi.get(b[0])+w*yi.get(b[1]);
+  if(!Number.isFinite(start+goal)||solid[start]||solid[goal])return null;
+  if(start===goal)return [a];
+  route++;
+  const queue=[];
+  function offer(pos,cost,prev){
+   if(stamp[pos]===route&&dist[pos]<=cost)return;
+   dist[pos]=cost;stamp[pos]=route;tree[pos]=prev;
+   const j=pos%N;
+   const rank=cost+Math.abs(X[j%w]-b[0])+Math.abs(Y[Math.floor(j/w)]-b[1]);
+   let k=queue.length;
+   while(k){const p=(k-1)>>1;if(queue[p].rank<=rank)break;queue[k]=queue[p];k=p;}
+   queue[k]={pos,cost,rank};
+  }
+  offer(start,0,-1);offer(start+N,0,-1);
+  while(queue.length){
+   const {pos,cost}=queue[0],last=queue.pop();
+   if(queue.length){
+    let i=0;
+    while(2*i+1<queue.length){
+     let j=i*2+1;
+     if(j+1<queue.length&&queue[j+1].rank<queue[j].rank)j++;
+     if(queue[j].rank>=last.rank)break;
+     queue[i]=queue[j];i=j;
+    }
+    queue[i]=last;
+   }
+   if(cost!==dist[pos])continue;
+   const k=pos%N,i=k%w,j=Math.floor(k/w);
+   if(k===goal){
+    const path=[];
+    for(let n=pos;n>=0;n=tree[n]){
+     const at=n%N;path.push([X[at%w],Y[Math.floor(at/w)]]);
+    }
+    path.reverse();record(path,!!binding);return simplify(path);
+   }
+   const next=(to,vert,len)=>{
+    if(solid[to])return;
+    const turn=(pos>=N)!==vert?32:0;
+    const line=occ[Math.min(k,to)+(vert?N:0)]?(binding?len*80+1200:len*9+20):0;
+    // A transverse feeder is cheap to draw individually but turns an
+    // adjacent 20-DI bundle into a lattice. Route transit buses around
+    // the whole fan before considering an unavoidable crossing.
+    const crossing=(dry[to]&(vert?1:2))?510:
+     (cross[to]&(vert?1:2))?(binding?405:upstream&&Y[Math.floor(to/w)]<300?1450:20):0;
+    // An EtherCAT daisy chain can bypass the bottom of a populated
+    // comb rather than cut through all its command wires.
+    const outside=upstream&&Y[Math.floor(to/w)]>Math.max(a[1],b[1])?len*(ethercat?1.2:9):0;
+    const trunk=upstream&&!vert&&Y[j]>260?len*.5:0;
+    offer(to+(vert?N:0),cost+len+turn+line+crossing+outside+trunk,pos);
+   };
+   if(i<w-1)next(k+1,false,X[i+1]-X[i]);
+   if(i)next(k-1,false,X[i]-X[i-1]);
+   if(j<h-1)next(k+w,true,Y[j+1]-Y[j]);
+   if(j)next(k-w,true,Y[j]-Y[j-1]);
+  }
+  return null;
+ }
+ return find;
+}
+
+function endSymbol(g,t,id,layer,continuation){
+ const [x,y]=t.q;
+ if(continuation){
+  const [dx,dy]=sides[t.side];
+  for(const z of [-1,1])g.line(x,y,x-5*dx+dy*z*3,y-5*dy+dx*z*3,layer,id);
+ }else{
+  g.line(x-2.7,y-2.7,x+2.7,y+2.7,'SMART_WARN',id);
+  g.line(x-2.7,y+2.7,x+2.7,y-2.7,'SMART_WARN',id);
+ }
+}
+function connect(g,edge,nodes,find){
+ const a=nodes.get(edge.a),b=nodes.get(edge.b),u=edge.aLead,v=edge.bLead;
+ const layer=ink[edge.kind],filtered=!!(a?.offView||b?.offView);
+ const unplaced=[a,b].some(n=>['gateway','io','pm'].includes(n?.kind)&&n.logical||n?.kind==='avr'&&!n.card);
+ const proposed=!!(edge.proposed||edge.logicalOnly||edge.status!=='existing'||unplaced);
+ const open=!!(edge.open||edge.status==='missing'||!u||!v||filtered||a?.status==='missing'||b?.status==='missing');
+ const paths=[];
+ if(!open&&(edge.bundlePoints||edge.fanPoints||edge.bindingPoints))paths.push(edge.bundlePoints||edge.fanPoints||edge.bindingPoints);
+ else if(!open){
+  const sameRail=edge.kind==='rtu'&&a.kind==='ifm'&&b.kind==='gateway'&&b.sharedIfm&&Math.abs(cy(a.bbox)-cy(b.bbox))<8&&
+   Math.abs(cx(a.bbox)-cx(b.bbox))-a.bbox.w/2-b.bbox.w/2<34;
+  const middle=find(u.q,v.q,sameRail,topDevice(a)||topDevice(b),edge.binding,edge.kind==='ethercat');
+  if(middle)paths.push(simplify([u.p,...middle,v.p]));
+ }
+ const broken=!paths.length;
+ if(broken)for(const t of [u,v])if(t){
+  paths.push([t.p,t.q]);endSymbol(g,t,edge.id,layer,filtered);
+ }
+ for(const pts of paths)for(let i=1;i<pts.length;i++)stroke(g,pts[i-1],pts[i],layer,edge.id,proposed||broken);
+ const reason=filtered?'Вне вида':edge.reason==='missingIfm'?'Нет IFM':edge.reason==='ambiguous'?'Выбор GW':
+  edge.reason==='invalidGateway'?'Проверь GW':open&&b?.kind==='avr'&&b.status==='missing'?'АВР не выбран':open?'Нет точки':broken?'Развести':edge.logicalOnly?'Логика АВР':unplaced?'Без места':proposed?'Проект':'Назначено';
+ return {id:edge.id,port:edge.kind,kind:edge.kind,from:edge.from,to:edge.to,layer,segments:paths,
+  ...(edge.bundle?{bundle:edge.bundle}:{}),...(edge.fan?{fan:edge.fan}:{}),points:paths[0]??[],qty:edge.qty??1,via:edge.via??'',jumper:!!edge.jumper,power:edge.power??null,
+  ...(edge.binding?{ioCardId:edge.ioCardId}:{}),panelId:edge.panelId??a?.panelId??null,deviceId:edge.deviceId??null,gatewayId:edge.gatewayId??null,
+  segmentId:edge.segmentId??null,rs485Port:edge.kind==='rtu'?edge.port??null:null,
+  ...(edge.meterId?{meterId:edge.meterId,readOnly:true,commandsEnabled:false}:{}),
+  logicalOnly:!!edge.logicalOnly,avrRequest:!!edge.avrRequest,fromLabel:a?.title||'Нет точки',toLabel:b?.title||'Не назначено',
+  open:broken,filtered,unplaced,proposed,status:edge.status,reason:edge.reason??null,note:reason,
+  routingFailed:broken&&!open};
+}
+// Small edge terminals are graphic anchors only. Keep the centre GW legend
+// clear. Port numbers are printed only when assigned by the network planner.
+function drawJacks(g,edges,nodes,drawing){
+ for(const e of edges)for(const k of ['a','b']){
+  const n=nodes.get(e[k]),lead=e[k+'Lead'];if(!lead||!n||n.offView)continue;
+  const {p:[x,y],side}=lead,layer=ink[e.kind],id=e.id;
+  const gate=n.kind==='gateway'&&!n.logical,upper=topDevice(n),pm=n.kind==='pm'&&!n.logical;
+  if(!gate&&!upper&&!pm)continue;
+  const port=e.kind==='rtu'&&Number.isInteger(e.port)?e.port:null;
+  drawing.jacks.push({id,nodeId:n.id,kind:e.kind,port,x,y,side});
+  // Housing notches point inwards; no electrical junction dots on crossings.
+  const [dx,dy]=sides[side],r=gate?1.8:3;
+  g.rect(x-r-dx*r,y-r-dy*r,r*2,r*2,layer,id);
+  if(!gate||!dx||n.bbox.w<28||n.bbox.h<80)continue;
+  if(e.kind==='rtu'||lan(e))
+   label(g,n.bbox.x+5,y,n.bbox.w-10,port?'R'+port:mark[e.kind],9,layer,id);
+ }
+}
+function register(g,drawing,baseX,network){
+ const W=594,xGap=18,head=412,row=34;
+ const capacity=Math.max(1,Math.floor((g.height-head-102)/row)),colCount=Math.ceil(drawing.paths.length/capacity);
+ const rank=['ulp','rtu','tcp','ethernet','ethercat','avr','avrControl','avrRequest'];
+ const items=drawing.paths.slice().sort((a,b)=>rank.indexOf(a.port)-rank.indexOf(b.port));
+ const sw=network.nodes.find(n=>n.kind==='switch');
+ for(let i=0;i<colCount;i++){
+  const group=items.slice(i*capacity,(i+1)*capacity),x=baseX+i*(W+xGap);
+  const title='СВЯЗИ АППАРАТОВ'+(colCount>1?'    '+(i+1)+' / '+colCount:'');
+  g.rect(x,16,W,54,'SMART_HEADER_FILL');
+  label(g,x+10,43,W-20,title,23,'SMART_HEAD');
+  const legend=[['ulp','ULP · CCB со своим IFM'],['rtu','Modbus RTU · RS-485 до шлюза'],
+   ['tcp','Ethernet · отдельная линия к коммутатору'],['ethercat','EtherCAT · цепь IO200 от ПЛК']];
+  for(const [j,[k,s]] of legend.entries()){
+   const y=94+28*j;g.line(x+10,y,x+62,y,ink[k]);
+   label(g,x+70,y,W-82,s,15,ink[k]);
+  }
+  if(items.some(p=>p.jumper))label(g,x+4,205,W-8,'SC · перемычка SPC-SC-CM: RTU и 24 В DC',14,'SMART_RTU');
+  if(items.some(p=>p.logicalOnly)){
+   g.line(x+10,230,x+62,230,'SMART_CONTROL');
+   label(g,x+70,230,W-82,'АВР · локальная логика, не проводка',15,'SMART_CONTROL');
+  }else if(items.some(p=>p.rs485Port!=null)){
+   label(g,x+4,230,W-8,'R1 / R2 · проектные порты RS-485 шлюза',14,'SMART_RTU');
+  }
+  for(const [j,s] of ['Сплошная · назначено в проекте','Штрих · предложение или логическая связь'].entries()){
+   const y=255+j*24;
+   stroke(g,[x+10,y],[x+62,y],'SMART_TEXT',null,!!j);
+   label(g,x+70,y,W-82,s,15,'SMART_TEXT');
+  }
+  label(g,x+4,303,W-8,'Крест: разрыв · стрелка: вне вида',14,'SMART_MUTED');
+  label(g,x+4,327,W-8,'Цвет = интерфейс, не цвет жилы. Штрих = статус.',14,'SMART_MUTED');
+  if(sw&&Number.isFinite(sw.portsRequired)){
+   const s='Ethernet: '+sw.portsUsed+' портов · с запасом '+sw.portsRequired;
+   label(g,x+4,355,W-8,s+(sw.portCount?' · вариант '+sw.portCount:' · уточнить сеть'),14,sw.portCount?'SMART_HEAD':'SMART_WARN');
+  }
+  const fields=[0,68,263,460,W];
+  g.rect(x,head-26,W,31,'SMART_HEADER_FILL');
+  for(const [k,s] of ['Тип','Откуда','Куда','Статус'].entries())label(g,x+fields[k]+3,head-10,fields[k+1]-fields[k]-6,s,14,'SMART_HEAD');
+  for(const [j,p] of group.entries()){
+   const y=head+row*(j+.65),id=p.id;
+   const cell=(idx,s,layer,size=14)=>label(g,x+fields[idx]+4,y,fields[idx+1]-fields[idx]-8,s,size,layer,id);
+   cell(0,p.jumper?'SC':p.rs485Port?'RTU '+p.rs485Port:mark[p.port],p.layer,15);
+   cell(1,p.fromLabel,'SMART_TEXT');cell(2,p.toLabel,'SMART_TEXT');
+   cell(3,p.avrRequest&&!p.open?p.note+' · запрос АВР':p.note,p.open&&!p.filtered?'SMART_WARN':p.avrRequest?'SMART_AVR':p.proposed?'SMART_MUTED':'SMART_HEAD',13);
+   g.line(x,y+row*.5,x+W,y+row*.5,'SMART_FRAME',id);
+  }
+  const tail=head+row*group.length+30;
+  label(g,x+3,tail,W-6,'Порты, адреса, питание и длины уточнить по РД',14,'SMART_MUTED');
+  if(drawing.mountPaths.length)label(g,x+3,tail+25,W-6,'DI/DO · штрих к модулю без назначения клемм',14,'SMART_MUTED');
+  drawing.columns.push({x,y:16,w:W,h:tail+(drawing.mountPaths.length?26:1),count:group.length});
+ }
+ if(colCount)g.width=Math.max(g.width,baseX+colCount*(W+xGap)+22);
+}
+
+// Keep the dry-contact schedule alongside the protocol register in model space.
+// Fan rank is only a trace index; addresses and terminals are NOT inferred from it.
+function discreteRegister(g,drawing,network){
+ const panels=new Map(g.smart.panels.map(p=>[p.id,p]));
+ const nodes=new Map(network.nodes.map(n=>[n.id,n]));
+ const all=g.smart.paths.filter(p=>p.port==='di'||p.port==='do');
+ if(!all.length)return;
+ const W=716,row=33,head=260,gap=18;
+ const capacity=Math.max(1,Math.floor((g.height-head-96)/row)),colCount=Math.ceil(all.length/capacity);
+ const start=g.width,sortKey=p=>Number(panels.get(p.panelId)?.index??0);
+ const items=all.slice().sort((a,b)=>sortKey(a)-sortKey(b)||
+  a.port.localeCompare(b.port)||a.bundle.index-b.bundle.index);
+ const shortSignal=p=>p.projectedOnly?'Резерв · '+(p.contact||'ТУ').replace(/^Команда /,'').replace(/ · резерв$/,''):p.contactKey==='dk'?'ДК / OF · положение':p.contactKey==='sk'?'СК / SD · авария':
+  /^Команда /.test(p.contact)?p.contact.replace('Команда ','')+' · K':
+  (p.contact||'Контакт').replace('Обратная связь','Обр. связь');
+ for(let i=0;i<colCount;i++){
+  const group=items.slice(i*capacity,(i+1)*capacity),x=start+i*(W+gap);
+  const title='КАРТА ДИСКРЕТНЫХ СИГНАЛОВ'+(colCount>1?'    '+(i+1)+' / '+colCount:'');
+  g.rect(x,16,W,54,'SMART_HEADER_FILL');
+  label(g,x+10,43,W-20,title,23,'SMART_HEAD');
+  for(const [j,[port,desc]] of [
+   ['di','DI · состояние контакта → вход IO200'],
+   ['do','DO · выход IO200 → промежуточное реле → команда']
+  ].entries()){
+   const y=96+28*j;g.line(x+10,y,x+62,y,ink[port]);
+   label(g,x+70,y,W-85,desc,15,ink[port]);
+  }
+  label(g,x+4,156,W-8,'Обозначения: П = панель, № = модуль после головы станции.',15,'SMART_MUTED');
+  label(g,x+4,184,W-8,'Шлейф: порядок линий слева направо для DI, справа налево для DO.',14,'SMART_MUTED');
+  label(g,x+4,211,W-8,'Канал назначен в проекте, это не адрес ПЛК и не номер клеммы.',14,'SMART_MUTED');
+  const fields=[0,84,199,393,496,638,W];
+  g.rect(x,head-25,W,30,'SMART_HEADER_FILL');
+  for(const [k,s] of ['Шлейф','Аппарат','Сигнал','Станция','Модуль','Канал'].entries())
+   label(g,x+fields[k]+3,head-10,fields[k+1]-fields[k]-6,s,14,'SMART_HEAD');
+  for(const [j,p] of group.entries()){
+   const y=head+row*(j+.65),id=p.linkId||p.id,dir=p.port.toUpperCase(),station=nodes.get(p.target);
+   const from=p.channelFrom,to=p.channelTo;
+   const ch=Number.isInteger(from)&&Number.isInteger(to)?(from===to?String(from):from+'–'+to):'нет';
+   const placed=!!p.ioCardId,ordinal=p.ioIndex?'№'+p.ioIndex+' ':'';
+   const cell=(idx,s,layer='SMART_TEXT',size=14)=>label(g,x+fields[idx]+4,y,fields[idx+1]-fields[idx]-8,s,size,layer,id);
+   cell(0,dir+' / '+(p.bundle.index+1),p.layer);
+   cell(1,'П'+(sortKey(p)+1)+' · '+(g.objectLabels.get(p.id)||p.id));
+   cell(2,shortSignal(p),p.projectedOnly?'SMART_WARN':p.layer);
+   cell(3,station?.label||'Не назначена',station?'SMART_TEXT':'SMART_WARN',13);
+   cell(4,p.ioRef?ordinal+p.ioRef+(placed?'':' *'):'Нет модуля',placed?'SMART_TEXT':'SMART_WARN',13);
+   cell(5,ch==='нет'?ch:dir+' '+ch,ch==='нет'?'SMART_WARN':p.layer);
+   g.line(x,y+row*.5,x+W,y+row*.5,'SMART_FRAME',id);
+  }
+  const tail=head+row*group.length+33;
+  if(group.some(p=>p.ioRef&&!p.ioCardId))label(g,x+3,tail,W-6,'* Подбор выполнен, но для модуля нет места на рейке.',14,'SMART_WARN');
+  label(g,x+3,tail+24,W-6,'Сверить питание, токи, согласование входов и блокировки.',14,'SMART_MUTED');
+  drawing.discreteColumns.push({x,y:16,w:W,h:tail+24,count:group.length});
+ }
+ g.width=start+colCount*(W+gap)+22;
+}
+
+export function drawSmartNetwork(g,network,{topY=74,topHeight=128,bottom=g.height-184}={}){
+ const smart=g.smart;
+ const drawing={paths:[],mountPaths:[],columns:[],discreteColumns:[],nodes:[],jacks:[],warnings:[],planningOnly:true,readyForWiring:false};
+ smart.networkDrawing=drawing;
+ if(!network?.nodes?.length||!smart.panels?.length)return drawing;
+ const panels=new Map(smart.panels.map(p=>[p.id,p]));
+ const source=new Map(network.nodes.map(n=>[n.id,n]));
+ const all=network.links.filter(e=>mark[e.kind]&&confirmedMeterLink(e,source));
+ const visible=n=>!!n?.panelId&&panels.has(n.panelId);
+ const local=e=>visible(source.get(e.from))||visible(source.get(e.to));
+ const external=all.some(e=>local(e)&&(topDevice(source.get(e.from))||topDevice(source.get(e.to))||e.kind==='ethercat'));
+ const edges=all.filter(e=>local(e)||(external&&topDevice(source.get(e.from))&&topDevice(source.get(e.to))))
+  .map(e=>({...e,a:e.from,b:e.to}));
+ if(!edges.length)return drawing;
+ const relevant=new Set(edges.flatMap(e=>[e.from,e.to]));
+ const left=Math.min(...smart.panels.map(p=>p.bbox.x));
+ const right=Math.max(...smart.panels.map(p=>rx(p.bbox)));
+ const topNodes=network.nodes.filter(n=>relevant.has(n.id)&&topDevice(n));
+ const headers=upper(g,topNodes,left,right,topY,topHeight,edges.filter(e=>local(e)&&e.kind==='tcp').length);
+ const nodes=new Map(network.nodes.filter(n=>relevant.has(n.id)).map(n=>[n.id,visibleNode(n,smart.cards,panels,headers)]));
+ // One dashed association per populated DI/DO slice, not a second set of wires.
+ const ties=new Map();
+ for(const link of network.links){
+  if(!['di','do'].includes(link.kind)||!link.ioCardId||link.open)continue;
+  const c=smart.cards.find(c=>c.id===link.ioCardId&&c.kind==='planned'&&c.physical);
+  const panel=panels.get(c?.panelId),box=panel?.[link.kind+'Box'];
+  if(!valid(box)||!valid(c?.bbox))continue;
+  const id='tie:'+link.kind+':'+c.id,src='bank:'+c.panelId+':'+link.kind,dest='slot:'+c.id;
+  const old=ties.get(id);if(old){old.qty+=link.qty||1;continue;}
+  nodes.set(src,{id:src,panelId:c.panelId,kind:'ioAlias',bindingSpace:panel[link.kind+'Binding']?.space??Math.min(16,box.w*.22),bbox:box,title:link.kind.toUpperCase(),logical:true,status:'estimate'});
+  nodes.set(dest,{id:dest,panelId:c.panelId,kind:'ioSlice',bbox:c.bbox,card:c,title:c.code,status:'estimate'});
+  const [a,b]=link.kind==='di'?[src,dest]:[dest,src];
+  ties.set(id,{id,a,b,from:a,to:b,panelId:c.panelId,binding:true,ioCardId:c.id,kind:link.kind,qty:link.qty||1,proposed:true,status:'estimate'});
+ }
+ edges.push(...ties.values());
+ const distinct=edges.filter(e=>{
+  const a=nodes.get(e.from),b=nodes.get(e.to);
+  return !a?.card||a.card!==b?.card;
+ });
+ edges.splice(0,edges.length,...distinct);
+ if(!edges.length)return drawing;
+ const limit=aliasBoxes(g,nodes,panels,Math.max(right,...[...headers.values()].map(rx)),g.frontBounds.top);
+ const bounds={l:Math.max(6,left-56),r:limit+35,t:topY+1,b:bottom-2};
+ const boxes=barriers(g,nodes);
+ attach(edges,nodes,boxes,bounds);
+ planUlpBundles(edges,nodes,panels,boxes,bounds,smart.paths||[]);
+ const reserved=edges.filter(e=>e.bundlePoints).map(e=>({points:e.bundlePoints}));
+ const fixed=[...(smart.paths||[]),...reserved];
+ planEthernetFan(edges,nodes,panels,boxes,bounds,fixed);
+ for(const e of edges)if(e.fanPoints)fixed.push({points:e.fanPoints});
+ planBindings(edges,boxes,fixed);
+ const find=router(bounds,boxes,edges.filter(e=>!e.bundlePoints&&!e.fanPoints&&!e.bindingPoints),fixed);
+ // Lay out short backplane links first; then route individual point-to-point
+ // cords, independent Modbus segments and finally the upstream links.
+ // Reserve the short physical jack and rack binding before dragging a
+ // transit line across them. Accepted ULP bundles are already immutable.
+ const priority=e=>e.jumper?0:e.binding?1:e.kind==='rtu'?2:e.kind==='ulp'?3:4;
+ for(const edge of edges.sort((a,b)=>priority(a)-priority(b))){
+  const p=connect(g,edge,nodes,find);(edge.binding?drawing.mountPaths:drawing.paths).push(p);
+  if(p.routingFailed)drawing.warnings.push(p.fromLabel+' / '+p.toLabel+': нет свободного коридора для линии');
+ }
+ drawing.nodes=[...nodes.values()].filter(n=>!n.offView).map(n=>({id:n.id,kind:n.kind,label:n.title,
+  cardId:n.card?.id??null,panelId:n.panelId,bbox:n.bbox?{...n.bbox}:null,logical:n.logical,status:n.status}));
+ drawJacks(g,edges,nodes,drawing);
+ register(g,drawing,bounds.r+27,network);
+ discreteRegister(g,drawing,network);
+ return drawing;
+}

@@ -1,3 +1,5 @@
+import {modularAuxGeometry} from './smart-modular.mjs';
+import {withDoorMeters} from './smart-pm-drawing.mjs';
 import {opposedPreview} from './opposed-preview.mjs';
 import {plastrons} from './plastrons.mjs';
 import * as THREE from 'three';
@@ -8,19 +10,11 @@ import {buildCabinetView} from './core.mjs';
 import {CAD_AXES} from './coordinates.mjs';
 import {FAMILIES} from './catalog.mjs';
 const cadCache=new Map();
-function cad(model){if(!cadCache.has(model))cadCache.set(model,fetch('./models/'+model+'.json.gz').then(async response=>{
- if(!response.ok)throw Error('Не удалось загрузить CAD '+model);
- const bytes=new Uint8Array(await response.arrayBuffer());
- if(bytes[0]===31&&bytes[1]===139){
-  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-  return new Response(stream).json();
- }
- return JSON.parse(new TextDecoder().decode(bytes));
-}).then(data=>{const group=new THREE.Group(),center=data.min.map((v,i)=>(v+data.max[i])/2),matrix=new THREE.Matrix4().set(...CAD_AXES[model]);for(const part of data.meshes){if(!part.position.length||!part.index.length)continue;const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(part.position,3));if(part.normal?.length)geo.setAttribute('normal',new THREE.Float32BufferAttribute(part.normal,3));geo.setIndex(part.index);geo.translate(-center[0],-center[1],-center[2]);geo.applyMatrix4(matrix);if(!part.normal?.length)geo.computeVertexNormals();const molded=model.startsWith('CCB')&&!/(BZ|BLUE|GREEN|RED|ORANGE|YELLOW|WHITE)/i.test(part.name||''),color=molded?new THREE.Color(0x343b40):part.color?.length===3?new THREE.Color(...part.color):new THREE.Color(0x747d80),mesh=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color,metalness:.08,roughness:.52}));mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.shared=true;group.add(mesh)}return group}));return cadCache.get(model)}
+function cad(model){if(!cadCache.has(model))cadCache.set(model,fetch('./models/'+model+'.json.gz').then(async r=>{if(!r.ok||!r.body)throw Error('Не удалось загрузить CAD '+model);return new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).json()}).then(data=>{const group=new THREE.Group(),center=data.min.map((v,i)=>(v+data.max[i])/2),matrix=new THREE.Matrix4().set(...CAD_AXES[model]);for(const part of data.meshes){if(!part.position.length||!part.index.length)continue;const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(part.position,3));if(part.normal?.length)geo.setAttribute('normal',new THREE.Float32BufferAttribute(part.normal,3));geo.setIndex(part.index);geo.translate(-center[0],-center[1],-center[2]);geo.applyMatrix4(matrix);if(!part.normal?.length)geo.computeVertexNormals();const molded=model.startsWith('CCB')&&!/(BZ|BLUE|GREEN|RED|ORANGE|YELLOW|WHITE)/i.test(part.name||''),color=molded?new THREE.Color(0x343b40):part.color?.length===3?new THREE.Color(...part.color):new THREE.Color(0x747d80),mesh=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color,metalness:.08,roughness:.52}));mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.shared=true;group.add(mesh)}return group}));return cadCache.get(model)}
 function labelTexture(text){const c=document.createElement('canvas');c.width=512;c.height=128;const x=c.getContext('2d');x.fillStyle='#e7eceb';x.fillRect(0,0,512,128);x.fillStyle='#193842';x.font='500 35px Segoe UI';x.fillText(text,20,58);x.fillStyle='#008d78';x.fillRect(20,88,105,7);return new THREE.CanvasTexture(c);}
 function brandTexture(){const c=document.createElement('canvas');c.width=512;c.height=150;const x=c.getContext('2d');x.fillStyle='#303638';x.fillRect(0,0,512,150);x.fillStyle='#fff';x.font='600 47px Segoe UI';x.fillText('Systeme',28,66);x.font='600 42px Segoe UI';x.fillText('Electric',28,119);x.fillStyle='#12a88d';x.fillRect(350,23,125,10);return new THREE.CanvasTexture(c);}
 export function createScene(container,p,onSelect,mode='inside',showLabels=false,showPlastrons=false,previewOptions={}){
- const originalGeometry=buildCabinetView(p),opposed=previewOptions.opposed?opposedPreview(p,originalGeometry,previewOptions.aisle):null,g=opposed?{...originalGeometry,solids:opposed.solids}:originalGeometry,scene=new THREE.Scene();scene.background=new THREE.Color('#e8eef2');const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;container.append(renderer.domElement);
+ const originalGeometry=withDoorMeters(p,buildCabinetView(p)),opposed=previewOptions.opposed?opposedPreview(p,originalGeometry,previewOptions.aisle):null,g=opposed?{...originalGeometry,solids:opposed.solids}:originalGeometry,scene=new THREE.Scene();scene.background=new THREE.Color('#e8eef2');const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;container.append(renderer.domElement);
  const pmrem=new THREE.PMREMGenerator(renderer),room=new RoomEnvironment();const env=pmrem.fromScene(room,.04);scene.environment=env.texture;room.dispose();pmrem.dispose();
  scene.add(new THREE.HemisphereLight(0xe9f4ff,0x9aa9a6,1.5));const sun=new THREE.DirectionalLight(0xfff7ec,3.1);sun.position.set(-3000,7000,-5000);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);sun.shadow.camera.left=-10000;sun.shadow.camera.right=10000;sun.shadow.camera.top=6000;sun.shadow.camera.bottom=-6000;sun.shadow.camera.far=25000;sun.shadow.bias=-.0001;sun.shadow.normalBias=2;scene.add(sun);const fill=new THREE.DirectionalLight(0xddeeff,1.1);fill.position.set(5000,3000,4000);scene.add(fill);
  const camera=new THREE.PerspectiveCamera(35,1,10,100000);camera.position.set(g.width*.75,3400,Math.max(4500,g.width*1.1));const controls=new OrbitControls(camera,renderer.domElement);controls.target.set(g.width/2,1000,-300);controls.enableDamping=true;controls.dampingFactor=.1;controls.maxPolarAngle=Math.PI*.49;controls.minDistance=350;controls.maxDistance=40000;controls.update();
@@ -42,7 +36,23 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
  }
  Object.assign(materials,{avrDisplay:materials.deviceBlack,avrSwitch:materials.deviceBlack,avrControl:materials.deviceMolded,avrRail:materials.plate,avrRed:new THREE.MeshStandardMaterial({color:0xc33d36}),avrGreen:new THREE.MeshStandardMaterial({color:0x159861})});
  const modularCase=new THREE.MeshStandardMaterial({color:0xe3e6e1,roughness:.65});
+ const auxTrim={dk:materials.avrGreen,sk:new THREE.MeshStandardMaterial({color:0xb55c27}),mx:materials.deviceBlue};
+ const auxLabels=new Map();
+ function auxMark(text){
+  if(!auxLabels.has(text)){
+   const canvas=document.createElement('canvas');canvas.width=160;canvas.height=98;
+   const ctx=canvas.getContext('2d');ctx.fillStyle='#192e36';ctx.font='700 76px Segoe UI';
+   ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(text,80,49,148);
+   auxLabels.set(text,new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(canvas),transparent:true}));
+  }
+  return auxLabels.get(text);
+ }
  materials.dinRail=materials.frame;
+ materials.pmBody=materials.deviceMolded;
+ materials.pmBezel=materials.deviceBlack;
+ materials.pmScreen=new THREE.MeshStandardMaterial({color:0xb8d5ca,metalness:.1,roughness:.5});
+ materials.pmLed=new THREE.MeshStandardMaterial({color:0x0d9986,roughness:.5});
+ materials.pmButton=materials.device;
  materials.ifm=materials.deviceBlack;
  for(const b of g.solids){const model=groupFor(b);if(mode==='bus'&&!['copper','frame','roof'].includes(b.category))continue;if(mode==='inside'&&(['door','back'].includes(b.category)||b.doorMounted))continue;
  const cable=b.category==='cable',radius=Math.min(b.w,b.h,b.dep)/2;
@@ -60,7 +70,7 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
   const hinge=new THREE.Group();hinge.position.set(b.x-b.w/2,b.y,-b.z);model.add(hinge);hinge.add(mesh);mesh.position.set(b.w/2,0,0);
   mesh.material=materials.door.clone();mesh.material.transparent=false;mesh.material.opacity=1;mesh.material.depthWrite=true;
   if(b.individual&&b.deviceId){const base=new THREE.Mesh(new THREE.BoxGeometry(48,48,9),materials.deviceBlack);base.position.set(b.w/2,0,8);hinge.add(base);const grip=new THREE.Mesh(new THREE.BoxGeometry(12,38,16),materials.plinth);grip.position.set(b.w/2,0,19);hinge.add(grip);}
-  mesh.userData.hinge=hinge;hinge.userData.open=false;hinge.userData.columnId=b.id;hinge.userData.main=b.part==='main';doors.push(hinge);
+  hinge.userData.meterDoorY=b.y;mesh.userData.hinge=hinge;hinge.userData.open=false;hinge.userData.columnId=b.id;hinge.userData.main=b.part==='main';doors.push(hinge);
   const edge=new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry),new THREE.LineBasicMaterial({color:0x697b81}));edge.position.copy(mesh.position);hinge.add(edge);
  const h=new THREE.Mesh(new THREE.BoxGeometry(12,Math.min(105,b.h*.55),20),materials.plinth);h.position.set(b.w-25,0,12);h.userData.hinge=hinge;hinge.add(h);pick.push(h);
  }
@@ -85,6 +95,23 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
   plaque.position.set(b.x,b.y+b.h/2+labelHeight,5);plaque.visible=showLabels;labels.push(plaque);model.add(plaque);
   if(b.modular){
    mesh.material=modularCase;
+   for(const a of modularAuxGeometry(b)){
+    // Child meshes follow their breaker if the column is moved/rotated.
+    const x=a.x-b.x,z=b.z-a.z,front=z+a.dep/2;
+    const shell=new THREE.Mesh(new RoundedBoxGeometry(a.w,a.h,a.dep,1,.6),modularCase);
+    shell.position.set(x,0,z);shell.castShadow=true;shell.receiveShadow=true;
+    shell.userData.id=b.id;shell.userData.ref=a.ref;holder.add(shell);pick.push(shell);
+    const trim=new THREE.Mesh(new THREE.BoxGeometry(a.w-.6,1.8,.6),auxTrim[a.kind]);
+    trim.position.set(x,21,front+.3);holder.add(trim);
+    const tag=new THREE.Mesh(new THREE.PlaneGeometry(Math.min(a.w-.8,11),5),auxMark(a.short));
+    tag.position.set(x,15.7,front+.4);holder.add(tag);
+    const lever=new THREE.Mesh(new THREE.BoxGeometry(a.w-1.6,6,4.5),materials.deviceBlack);
+    lever.position.set(x,-11.5,front+2.25);holder.add(lever);
+    for(const [ox,oy] of a.kind==='mx'?[[-3.85,-30.6],[3.85,-30.6]]:[[0,27.05],[0,-27.05]]){
+     const screw=new THREE.Mesh(new THREE.CylinderGeometry(2.5,2.5,1.6,12),materials.plinth);
+     screw.rotation.x=Math.PI/2;screw.position.set(x+ox,oy,front+.8);holder.add(screw);
+    }
+   }
    const step=b.w/b.poles,atFront=b.dep/2;
    const trim=new THREE.Mesh(new THREE.BoxGeometry(b.w,2.5,1.5),materials.avrGreen);
    trim.position.set(0,b.h*.25,atFront+.75);holder.add(trim);
@@ -109,7 +136,7 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
   if(eligible){pending++;cad(family.family==='ACB'?'ACB1':styledCCB?'CCB250':family.model).then(source=>{if(!alive)return;const detailed=source.clone(true);detailed.position.copy(mesh.position);if(family.family==='ACB'&&(d.frame!=='ACB1'||d.poles!==3))detailed.scale.set(b.w/288,b.h/322,b.dep/334.6878425990718);if(styledCCB&&!(d.frame==='CCB250'&&d.poles===3)){const horizontal=d.orientation==='horizontal';detailed.scale.set((horizontal?b.h:b.w)/105,(horizontal?b.w:b.h)/161,b.dep/124.85);}if(d.orientation==='horizontal'&&family.family!=='ACB')detailed.rotation.z=(d.role==='incoming'?-1:1)*Math.PI/2;detailed.traverse(o=>{if(o.isMesh){o.userData.id=d.id;o.userData.shared=true;pick.push(o)}});model.add(detailed);mesh.visible=false;edge.visible=false;holder.visible=false;loaded++;loading.textContent=`Детальные модели: ${loaded} из ${pending} · остальные аппараты габаритно`}).catch(()=>{if(alive)loading.textContent=`Детальные модели: ${loaded} из ${pending} · часть аппаратов габаритно`})}
  }
  
- }for(const model of [rootModel,group1,group2])for(const obj of [...model.children]){const record=g.solids.find(b=>b.doorMounted&&b.id===obj.userData.id&&b.x===obj.position.x&&b.y===obj.position.y);if(record){const hinge=doors.find(h=>h.userData.columnId===record.id&&h.userData.main);if(hinge){model.updateMatrixWorld(true);hinge.attach(obj);}}}if(!pending)loading.textContent='Аппараты без доступной детальной модели показаны габаритно';
+ }for(const model of [rootModel,group1,group2])for(const obj of [...model.children]){const record=g.solids.find(b=>b.doorMounted&&b.id===obj.userData.id&&b.x===obj.position.x&&b.y===obj.position.y);if(record){const hinge=doors.find(h=>h.userData.columnId===record.id&&h.userData.main&&(!record.meterId||record.doorY===h.userData.meterDoorY));if(hinge){model.updateMatrixWorld(true);hinge.attach(obj);if(record.meterId)obj.userData.hinge=hinge;}}}if(!pending)loading.textContent='Аппараты без доступной детальной модели показаны габаритно';
 
  if(opposed){
   const drawPath=(points,size,material)=>{for(let i=1;i<points.length;i++){const a=new THREE.Vector3(...points[i-1]),b=new THREE.Vector3(...points[i]),delta=b.clone().sub(a),length=delta.length();if(length<.01)continue;const mesh=new THREE.Mesh(new THREE.BoxGeometry(size,size,length),material);mesh.position.copy(a).add(b).multiplyScalar(.5);mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),delta.normalize());mesh.castShadow=true;rootModel.add(mesh);}};

@@ -1,6 +1,9 @@
 import {sections} from './core.mjs';
-import {mountLabel,supportsIfm} from './catalog.mjs';
+import {mountLabel} from './catalog.mjs';
 import {article,breakingCapacity} from './references.mjs';
+import {ccbControlPlan,motorRequested} from './smart-remote.mjs';
+import {hasIfmSelection,usesSmartBscm} from './smart-panel.mjs';
+import {resolveModularContacts} from './smart-modular.mjs';
 import {isModular,modularReference} from './modular.mjs';
 import {avrControllerName,breakerLabels,conductorMarks,drawing,sourceLead,symbol,tieHalfLength,transformerSymbol} from './drawing.mjs';
 import {inputEntryName} from './power-source.mjs';
@@ -166,7 +169,7 @@ function deviceRows(p) {
   ['Выдержка времени при КЗ tsd, с',placeholder],
   ['Мгновенная токовая отсечка Ii, А',placeholder],
   ['Отключающая способность Icu, кА',d=>breakingCapacity(d,p.survey?.voltage||surveyDefaults.voltage)],
-  ...(p.devices.some(accessoryText)?[['Принадлежности',accessoryText]]:[]),
+  ...(p.devices.some(d=>accessoryText(p,d))?[['Принадлежности',d=>accessoryText(p,d)]]:[]),
   ...(p.devices.some(isModular)?[
    ['Характеристика срабатывания',d=>modularReference(d)?.curve],
    ['Отключающая способность Icn, кА',d=>modularReference(d)?.icn],
@@ -175,7 +178,7 @@ function deviceRows(p) {
    ['Тип дифференциальной защиты',d=>modularReference(d)?.residualType],
    ['Дифференциальный ток, мА',d=>modularReference(d)?.residualMa],
   ]:[]),
-  ['Артикул',d=>article(d)?.code||d.article||''],
+  ['Артикул',d=>article(d)?.code||''],
   ['Трансформатор тока, коэффициент',placeholder],
   ['Амперметр',placeholder],
   ['Вольтметр',placeholder],
@@ -195,13 +198,20 @@ function deviceRows(p) {
  ];
 }
 
-function accessoryText(d){
+function accessoryText(p,d){
+ if(isModular(d))return resolveModularContacts(p,d).accessories.slice().reverse().map(c=>c.short).join(', ');
  const packing=d.frame.startsWith('ACB')?article(d):null;
  if(packing?.contacts)return `MCH, XF, MX, ${packing.contacts} x OF`;
- return [d.mx&&'MX',d.mn&&'MN',d.of>0&&(d.of===1?'OF':`${d.of} x OF`),d.sd&&'SD',d.sde&&'SDE',d.comm&&supportsIfm(d)&&'IFM'].filter(Boolean).join(', ');
+ const remote=ccbControlPlan(p,d),di=remote?.feedback.length>0;
+ const n=Math.max(Number(d.of)||0,di?1:0);
+ return [(d.mx||remote?.mode==='trip')&&'MX',d.mn&&'MN',n>0&&(n===1?'OF':n+' x OF'),
+  (d.sd||di)&&'SD',d.sde&&'SDE',hasIfmSelection(d,p)&&'IFM',usesSmartBscm(p,d)&&'BSCM',
+  remote?.projectedOnly?(remote.mode==='network'?'проект ТУ COM':'резерв ТУ '+remote.do+' DO'):
+   remote?.mode==='network'?'ТУ COM*':remote?.mode==='both'?'ТУ 2 DO':remote?.mode==='trip'?'ТУ 1 DO':'',
+  remote?.blocked&&'проверить ТУ'].filter(Boolean).join(', ');
 }
 
-function drawDeviceBranch(g,d,x,from,to,incoming,width){
+function drawDeviceBranch(g,p,d,x,from,to,incoming,width){
  const length=to-from,positions=d.upstream?[from+length*.29,from+length*.70]:[from+length*.50];
  const scale=d.upstream?Math.min(.48,length*.16/45):Math.min(.84,length*.36/45);
  const q=d.upstream?1:0,terminal=45*scale;
@@ -209,14 +219,14 @@ function drawDeviceBranch(g,d,x,from,to,incoming,width){
  for(const [i,y] of positions.entries()){
   sourceLead(g,x,cursor,y-terminal,d.id,i===0&&incoming&&d.inputLink==='busway');
   const breaker=i===q;
-  symbol(g,x,y,breaker?d.kind:'switch',d.id,false,breaker?d.mount:'fixed',breaker&&d.motor,d.poles,scale,false);
+  symbol(g,x,y,breaker?d.kind:'switch',d.id,false,breaker?d.mount:'fixed',breaker&&motorRequested(p,d),d.poles,scale,false);
   if(!breaker)g.text(x+19,y+3,d.upstreamFrame,10,'MUTED',d.id);
   cursor=y+terminal;
  }
  g.line(x,cursor,x,to,'WIRE',d.id);
  const mark=(a,y,b,z)=>g.line(x+a,y,x+b,z,'UGO',d.id);
  for(const end of [from+(incoming&&!d.upstream?18:12),to-16])conductorMarks(mark,end,d.poles,.8);
- const accessories=accessoryText(d);
+ const accessories=accessoryText(p,d);
  const y=incoming&&accessories?Math.min(positions[q],to-44):positions[q],labelX=x+24;
  deviceLabels(g,d,labelX,y-deviceLabelSpacing,width);
  if(incoming||accessories.length*9*.66<=width/.8){
@@ -266,9 +276,9 @@ export function surveyScheme(p, {emptyCell='',extraParameters=[],cadContentHeigh
   fittedText(g,label,center,gridY+24.5,cellWidth-16,14,'SECTION',id,true);
   fittedText(g,d.name,center,gridY+47.5,cellWidth-16,15,'NAME',id,true);
   if (d.role==='tie') {
-   symbol(g,center,busY,d.kind,id,true,d.mount,d.motor,d.poles);
+   symbol(g,center,busY,d.kind,id,true,d.mount,motorRequested(p,d),d.poles);
    deviceLabels(g,d,center,busY+51,cellWidth-16,true);
-   fittedText(g,accessoryText(d),center,busY+98,cellWidth-16,9,'MUTED',id,true);
+   fittedText(g,accessoryText(p,d),center,busY+98,cellWidth-16,9,'MUTED',id,true);
   } else {
    const incoming=d.role==='incoming',x=left+40;
    let from=incoming?166:busY;
@@ -278,7 +288,7 @@ export function surveyScheme(p, {emptyCell='',extraParameters=[],cadContentHeigh
     fittedText(g,`${d.transformerKva} кВА`,x+24,179,cellRight-x-32,10,'NAME',id);
    }
    g.circle(x,busY,2.7,'NODE',id);
-   drawDeviceBranch(g,d,x,from,to,incoming,cellRight-x-32);
+   drawDeviceBranch(g,p,d,x,from,to,incoming,cellRight-x-32);
    const tip=incoming?from+5:to;
    if(!incoming||!d.transformerKva)for(const side of [-1,1])g.line(x,tip,x+side*4,tip-6,'WIRE',id);
   }

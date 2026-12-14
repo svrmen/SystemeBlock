@@ -1,3 +1,7 @@
+import {modularReference,modularSpan} from './modular.mjs';
+import {modularContactBodies,modularContactSpan} from './smart-modular.mjs';
+import {modularAuxGeometry} from './smart-modular.mjs';
+import {meterProjection,drawMeter} from './smart-pm-drawing.mjs';
 import {columnLabel,columnWidth} from './core.mjs';
 import {frameParts,mainFrameX} from './cabinet-routing.mjs';
 import {inputEntryName} from './power-source.mjs';
@@ -35,19 +39,71 @@ function doorHardware(g,x,y,w,h,id) {
  g.circle(x+w-25,oy-18,5.5,'LOCK',id);
 }
 
-function breakerFace(g,b,y,interior) {
+// The sketch follows the mouldings in Systeme9_OF / _SD / _MX. Names and
+// selection belong to the owning apparatus, not additional breaker positions.
+function auxiliaryFace(g,a,y){
+ const {w,h,id,kind,short}=a,x=left+a.x-w/2,t=y-h/2,c=x+w/2,mx=kind==='mx';
+ g.rect(x,t,w,h,'MCB_AUX_CASE',id);
+ Object.assign(g.shapes.at(-1),{ref:a.ref,block:a.block,key:kind});
+ for(const offset of [20,65.38])g.line(x,t+offset,x+w,t+offset,'MCB_AUX_SEAM',id);
+ const terminal=(cx,cy)=>{
+  g.circle(cx,cy,2.8,'MCB_SCREW',id);
+  g.line(cx-1.6,cy+1.6,cx+1.6,cy-1.6,'MCB_AUX_SLOT',id);
+ };
+ if(mx){
+  for(const off of [-3.85,3.85])terminal(c+off,t+73.1);
+  g.line(x,t+78,x+w,t+78,'MCB_AUX_SEAM',id);
+  g.rect(c-3.15,t+32.26,6.3,3,'MCB_AUX_WINDOW',id);
+ }else{
+  for(const offset of [15.45,69.55])terminal(c,t+offset);
+  for(const offset of [5.4,10.3,74.75,79.7])g.line(c-2.55,t+offset,c+2.55,t+offset,'MCB_AUX_SEAM',id);
+  g.rect(c-1.05,t+32.26,2.1,7.9,'MCB_AUX_WINDOW',id);
+  g.circle(c,t+40.4,1.8,kind==='sk'?'MCB_AUX_RESET':'MCB_AUX_TEST',id);
+ }
+ g.rect(x+.6,t+20.4,w-1.2,1.45,'MCB_AUX_'+kind.toUpperCase(),id);
+ g.text(c,t+26.8,short,mx?5.4:4.15,'MCB_AUX_MARK',id,true);
+ g.rect(x+.85,t+44.39,w-1.7,13.9,'MCB_AUX_SOCKET',id);
+ g.rect(c-w*.285,t+46.64,w*.57,6.74,'MCB_AUX_LEVER',id);
+ g.rect(x+.7,t+53.38,w-1.4,4.91,'MCB_AUX_LEVER',id);
+ g.line(x+1.2,t+56.38,x+w-1.2,t+56.38,'MCB_AUX_SEAM',id);
+}
+
+export function modularPreview(project,d,createDrawing){
+ const span=modularContactSpan(project,d),record=modularReference(d);
+ if(!record)return null;
+ const [w,h,dep]=record.size,bodyLeft=span-modularSpan(d)+4-left,g=createDrawing(span+8,95);
+ breakerFace(g,{category:'device',x:bodyLeft+modularSpan(d)/2,y:0,z:100,w,h,dep,modular:true,poles:d.poles,
+  modularContacts:modularContactBodies(project,d,bodyLeft),id:d.id},47.5,true,d);
+ g.shapes=g.shapes.filter(s=>s.layer!=='HIT');for(const s of g.shapes)s.id=null;
+ return g;
+}
+
+function breakerFace(g,b,y,interior,d) {
  if(b.modular){
   const {w,h,id,poles}=b,leftEdge=left+b.x-w/2,step=w/poles;
+  const aux=modularAuxGeometry(b);
+  for(const a of aux)auxiliaryFace(g,a,y);
   g.rect(leftEdge,y-h/2,w,h,'MCB_CASE',id);
-  g.rect(leftEdge,y-h*.26,w,2.4,'MCB_STRIPE',id);
+  const t=y-h/2,record=modularReference(d);
   for(let i=0;i<poles;i++){
    const x=leftEdge+(i+.5)*step;
-   if(i)g.line(x-step/2,y-h/2,x-step/2,y+h/2,'MCB_SEAM',id);
-   for(const at of [y-h*.37,y+h*.37])g.circle(x,at,step*.19,'MCB_SCREW',id);
-   g.rect(x-step*.29,y-h*.08,step*.58,h*.20,'HANDLE_SOCKET',id);
-   g.rect(x-step*.24,y+h*.01,step*.48,h*.09,'TOGGLE',id);
+   if(i)g.line(x-step/2,t,x-step/2,t+h,'MCB_SEAM',id);
+   for(const at of [t+12,t+h-12]){
+    g.circle(x,at,3.8,'MCB_SCREW',id);
+    g.line(x-2.7,at,x+2.7,at,'MCB_AUX_SLOT',id);
+    g.line(x,at-2.7,x,at+2.7,'MCB_AUX_SLOT',id);
+   }
+   g.rect(x-3,t+34.5,6,2.9,'MCB_AUX_WINDOW',id);
+   g.rect(x-step*.395,t+44.39,step*.79,13.9,'MCB_AUX_SOCKET',id);
+   g.rect(x-step*.285,t+46.64,step*.57,6.74,'MCB_AUX_LEVER',id);
   }
-  g.rect(leftEdge,y-h/2,w,h,'HIT',id);
+  g.rect(leftEdge+.6,t+20.4,w-1.2,1.45,'MCB_AUX_DK',id);
+  g.rect(leftEdge+1,t+53.38,w-2,4.91,'MCB_AUX_LEVER',id);
+  g.line(leftEdge+1.5,t+56.38,leftEdge+w-1.5,t+56.38,'MCB_AUX_SEAM',id);
+  const mark=record?[record.curve+record.rating,poles>1?(record.poleLabel||poles+'P'):null].filter(Boolean).join(' · '):'';
+  if(mark)g.text(left+b.x,t+27.5,mark,Math.min(5.5,(w-2)/(.65*mark.length)),'MCB_AUX_MARK',id,true);
+  const grip=aux.length?left+aux.at(-1).railLeft:leftEdge;
+  g.rect(grip,y-h/2,leftEdge+w-grip,h,'HIT',id);
   return;
  }
  const id=b.id,acb=b.frame?.startsWith('ACB'),horizontal=!acb&&b.orientation==='horizontal';
@@ -186,9 +242,10 @@ function frontView(g,p,model,devices,mode) {
  if (inside||p.settings.form==='2b') {
   for (const b of devices) {
    const y=bottom-b.y,d=p.devices.find(d=>d.id===b.id);
-   breakerFace(g,b,y,inside);
-   const size=b.modular?Math.min(16,b.w/Math.max(1,d.name.length*.6)):34;
-   g.text(left+b.x,y-b.h/2-(b.modular?11:25),d.name,size,'APPARATUS_MARK',b.id,true);
+   breakerFace(g,b,y,inside,d);
+   const extra=b.modularContacts?.reduce((sum,a)=>sum+a.width,0)??0;
+   const size=b.modular?Math.min(10,(b.w+extra-2)/Math.max(1,d.name.length*.63)):34;
+   g.text(left+b.x-extra/2,y-b.h/2-(b.modular?11:25),d.name,size,'APPARATUS_MARK',b.id,true);
   }
  } else {
   for (const b of model.solids) {
@@ -199,6 +256,12 @@ function frontView(g,p,model,devices,mode) {
    g.rect(cx-46,cy-42,92,84,'HIT',b.deviceId);
    g.text(cx+56,cy+10,p.devices.find(d=>d.id===b.deviceId)?.name,34,'APPARATUS_MARK',b.deviceId);
   }
+ }
+ // Meter front is visible only on the closed view. Its projected
+ // location does not make the PM an internal DIN rail component.
+ if(!inside)for(const m of meterProjection(g,p,model)){
+  drawMeter(g,m);
+  g.rect(m.x,m.y,m.w,m.h,'HIT',m.deviceId);
  }
  for (const c of p.columns) {
   let x=left+c.x;
@@ -232,11 +295,21 @@ function planView(g,p,model,devices,y) {
  for (const c of p.columns) g.rect(left+c.x,y,columnWidth(c),model.depth,'COLUMN_HIT',c.id);
  for (const b of devices) {
   const x=left+b.x-b.w/2,z=y+model.depth-b.z-b.dep/2,w=b.w,h=b.dep;
+  const aux=modularAuxGeometry(b);
+  for(const a of aux){
+   const gx=left+a.x-a.w/2,gz=y+model.depth-a.z-a.dep/2;
+   g.rect(gx,gz,a.w,a.dep,'MCB_AUX_CASE',b.id);
+   g.rect(gx+.65,gz+a.dep-4,a.w-1.3,2,'MCB_AUX_'+a.kind.toUpperCase(),b.id);
+   g.text(gx+a.w/2,gz+a.dep-11,a.short,4.15,'MCB_AUX_MARK',b.id,true);
+  }
   g.rect(x,z,w,h,'DEVICE',b.id);
   g.rect(x+w*.12,z+h*.15,w*.76,h*.64,'PLAN_FRAME',b.id);
   g.line(x+w*.12,z+h*.15,x+w*.88,z+h*.79,'DEVICE_EDGE',b.id);
   g.line(x+w*.88,z+h*.15,x+w*.12,z+h*.79,'DEVICE_EDGE',b.id);
-  g.rect(x-10,z-10,w+20,h+20,'HIT',b.id);
+  if(b.modular){
+   const grip=aux.length?left+aux.at(-1).railLeft:x;
+   g.rect(grip,z,x+w-grip,h,'HIT',b.id);
+  }else g.rect(x-10,z-10,w+20,h+20,'HIT',b.id);
  }
  g.text(left,y+model.depth+67,'Сторона фасада',35,'COLUMN_TEXT');
  verticalDimension(g,right,y,model.depth);
@@ -253,6 +326,10 @@ export function cabinetProjection(p,model,mode,createDrawing) {
  g.columnGroups=p.columns.map(c=>({id:c.id,ids:[c.id,...c.devices],x:left+c.x,width:columnWidth(c)}));
  g.columnGrip={top:front?top:planY,bottom:front?top+model.height:planY+model.depth,left};
  const devices=model.solids.filter(b=>b.category==='device');
+ for(const b of devices)if(b.modularContacts?.length){
+  const suffix=[...b.modularContacts].reverse().map(c=>c.short+' '+c.ref).join(' · ');
+  g.objectLabels.set(b.id,(g.objectLabels.get(b.id)||b.id)+' · слева: '+suffix);
+ }
  if (front) frontView(g,p,model,devices,mode);
  if (plan) planView(g,p,model,devices,planY);
  return g;
