@@ -52,19 +52,37 @@ const sty=`
 @media print{.th-root .th-kpi.th-total,.th-root .th-total small{color:#143e37}.th-root .th-table-wrap,.th-root .th-panel-grid{max-height:none;overflow:visible}.th-root .th-nav,.th-root [data-th-csv]{display:none}.th-root tr{break-inside:avoid}.th-root table{font-size:9px}}
 `;
 const flags=r=>r.w===null?'<div class="th-flag">'+(r.group==='copper'?'Введите длину и сечение':r.group==='joint'?'Введите сопротивление':r.group==='aux'?'Введите потери':'Введите номинальные потери')+'</div>':'';
-function deviceRow(r,t){
+const categoryModes={category2:'II категория · 50/50',reserve1:'Резерв · работает ввод 1',reserve2:'Резерв · работает ввод 2'};
+const isCategory=mode=>Object.hasOwn(categoryModes,mode);
+function categoryBalance(m){
+ const normal=m.settings.mode==='category2',tie=m.devices.find(r=>r.role==='tie');
+ const signed=a=>(a>0?'+':'')+fmt(a);
+ return `<div class="th-guide" data-th-flow>
+ <div class="th-row"><b>Секционный выключатель: ${normal?'отключён':'включён'}</b><b data-th-tie>${fmt(tie?.currentA)} А</b></div>
+ <div class="th-table-wrap th-flow-table"><table aria-label="Распределение токов по секциям"><thead><tr>
+ <th>Секция</th><th>Нагрузка / предел, А</th><th>Ток ввода, А</th><th>Переток, А</th><th>L1 / L2 / L3 / N, А</th></tr></thead>
+ <tbody>${m.sections.map(s=>`<tr data-th-section="${E(s.section)}"><td><b>${E(s.section)}</b></td>
+ <td><b data-th-local>${fmt(Math.max(...s.amps.slice(0,3)))} / ${fmt(s.limit)}</b><small>Авто: ${fmt(s.loadPct)} % In</small></td>
+ <td><b data-th-source>${fmt(s.sourceA)}</b></td>
+ <td><b data-th-transfer>${signed(s.transferA)}</b><small>${s.transferA>0?'отдаёт':s.transferA<0?'принимает':'нет перетока'}</small></td>
+ <td><span>${phaseText(s.amps)}</span></td></tr>`).join('')}</tbody></table></div>
+ <p>Предел каждой секции равен половине доступного тока одного ввода с учётом шин. Нагрузка показана по наиболее загруженной фазе.</p>
+ </div>`;
+}
+function deviceRow(r,t,blocked=false){
+ const auto=isCategory(t.mode)&&r.role!=='feeder';
  const field=readField(t.devices,r.id),id=r.id;
  const phase=r.poles<3?`<select class="th-phase" aria-label="Фаза ${E(r.name)}" data-th-field="phase" data-area="devices" data-id="${E(id)}">${['L1','L2','L3'].map((ph,i)=>`<option ${i===r.polesAt[0]?'selected':''}>${ph}</option>`).join('')}</select>`:'';
- const neutral=r.poles===4?`<small>N, А</small>${input('neutralA',r.neutralAllowance?null:r.neutralA,fmt(r.amps[3]),'Ток нейтрали '+r.name,{id,area:'devices'})}`:'';
+ const neutral=!auto&&r.poles===4?`<small>N, А</small>${input('neutralA',r.neutralAllowance?null:r.neutralA,fmt(r.amps[3]),'Ток нейтрали '+r.name,{id,area:'devices'})}`:'';
  const nominal=field.signature&&field.signature!==r.signature?null:field.watts;
  return `<td><b>${E(r.name)}</b> <span class="th-id">${E(r.frame)} · ${r.poles}P</span><small>${E(r.ref||'Нет артикула')}</small></td>
- <td>${fmt(r.rated)}${phase}</td><td>${input('currentA',r.manualA,fmt(r.currentA),'Рабочий ток '+r.name,{id,area:'devices'})}${neutral}</td>
+ <td>${fmt(r.rated)}${phase}</td><td>${auto?'<b data-th-auto>'+fmt(r.currentA)+'</b><small>Расчёт</small>':input('currentA',r.manualA,fmt(r.currentA),'Рабочий ток '+r.name,{id,area:'devices'})}${neutral}</td>
  <td>${fmt(r.ratedW,3)}</td><td class="th-w">${wat(r.w)}</td>
  <td><details><summary>Параметры</summary>
  ${r.rMohm!==null?`<small>R полюса: ${fmt(r.rMohm,5)} мОм</small>`:''}
  <small>L1 / L2 / L3 / N: ${phaseText(r.amps)} А</small>
  <label>Своё Pном, Вт за аппарат${input('watts',nominal,'По базе','Потери при In для '+r.name,{id,area:'devices',min:.000001})}</label>
- </details>${flags(r)}</td>`;
+ </details>${blocked?'':flags(r)}</td>`;
 }
 function readField(obj,key){return obj&&Object.hasOwn(obj,key)?obj[key]??{}:{}}
 function wireRow(r,t){
@@ -105,9 +123,12 @@ const notes={
 const rowRender={devices:deviceRow,wires:wireRow,joints:jointRow,panels:panelRow};
 const panelLabel=c=>c?.n?'Панель '+c.n:'Вне панелей';
 const badge=(label,k)=>`<span class="th-key"><i style="background:${colors[k]}"></i>${label}</span>`;
-function draw(m,state){
+function draw(m,state,project){
  const {total:z,settings:t,sections,issues,comparison:q}=m,tab=state.tab;
- const peak=t.mode==='peak',label=peak?'Отходящие 100%':t.mode==='custom'?'Заданные токи':'В пределах ввода';
+ const category=isCategory(t.mode),blocked=!!m.blockedReason;
+ const choices={peak:'100% каждой отходящей',custom:'Заданные токи',balanced:'По доступному току ввода'};
+ if(category||project?.settings?.scheme==='two-tie')Object.assign(choices,categoryModes);
+ const peak=t.mode==='peak',label=category?categoryModes[t.mode]:peak?'Отходящие 100%':t.mode==='custom'?'Заданные токи':'В пределах ввода';
  const scenario=(w,complete)=>wat(w)+' Вт'+(complete?'':' · учтено');
  const max=Math.max(.001,...m.panels.map(c=>c.knownW??0));
  const picked=m.panels.find(c=>c.id===state.filter);
@@ -124,7 +145,7 @@ function draw(m,state){
  return `<div class="th-root"><style>${sty}</style>
  <div class="th-head"><div><div class="th-kicker">Тепловыделение · НКУ</div><h2>Баланс потерь мощности</h2></div>
  <button type="button" class="primary" data-th-csv>Скачать расчёт CSV</button></div>
- <div class="th-kpis"><div class="th-kpi th-total"><span>${label}</span><strong>${wat(z.knownW)} <em>Вт</em></strong><small>${z.complete?'Суммарные потери':'Учтённые потери'}</small></div>
+ ${blocked?'<div class="th-notice" role="alert" data-th-blocked><b>Нет расчёта.</b> '+E(m.blockedReason)+'</div>':`<div class="th-kpis"><div class="th-kpi th-total"><span>${label}</span><strong>${wat(z.knownW)} <em>Вт</em></strong><small>${z.complete?'Суммарные потери':'Учтённые потери'}</small></div>
  ${Object.keys(lab).map((k,i)=>`<div class="th-kpi">${badge(lab[k],k)}<strong>${wat(z[k])} <em>Вт</em></strong><small>${['Позиций: '+m.devices.length,'Участков: '+m.wires.length,'Групп: '+m.joints.length,'Колонн: '+m.auxiliaries.filter(r=>r.kind!=='meter').length][i]}</small></div>`).join('')}</div>
  <div class="th-guide"><div class="th-compare">
  <span>Все отходящие при 100% In: <b>${scenario(q.peakW,q.peakComplete)}</b></span>
@@ -135,13 +156,15 @@ function draw(m,state){
   (peak?'. Для оценки общего нагрева щита сравните с режимом «По доступному току ввода».':'')+'</div>':''}
  ${!z.count?'<div class="th-notice">Добавьте аппараты на схему и выполните компоновку НКУ.</div>':
  detail.length?`<div class="th-notice" role="status"><b>Для расчёта заполните:</b> ${detail.join(' · ')}</div>`:''}
+ `}
  <div class="th-controls">
- <label>Расчёт в таблицах${select('mode',t.mode,'Сценарий тока',{peak:'100% каждой отходящей',custom:'Заданные токи',balanced:'По доступному току ввода'})}</label>
+ <label>Расчёт в таблицах${select('mode',t.mode,'Сценарий тока',choices)}</label>
  <label>Загрузка отходящих, %${input('loadPct',t.loadPct,'100','Загрузка отходящих, %',{max:100})}</label>
  <label>Температура меди, °C${input('temperature',t.temperature,'70','Температура меди, °C',{min:-50,max:200})}</label>
  <label>Коэффициент Rас/Rdc${input('kAC',t.kAC,'1','Коэффициент AC для меди',{min:1,max:10})}</label>
  </div>
- <p>${sections.map(s=>`<b>Секция ${E(s.section)}</b> · ${E(s.source??'нет ввода')} · запрос ${fmt(s.demandA)} А / предел ${fmt(s.limit)} А · авто ${fmt(s.loadPct)} % In · L1 / L2 / L3 / N: ${phaseText(s.amps)} А`).join('<br>')}</p>
+ ${blocked?'':category?categoryBalance(m):`<p>${sections.map(s=>`<b>Секция ${E(s.section)}</b> · ${E(s.source??'нет ввода')} · запрос ${fmt(s.demandA)} А / предел ${fmt(s.limit)} А · авто ${fmt(s.loadPct)} % In · L1 / L2 / L3 / N: ${phaseText(s.amps)} А`).join('<br>')}</p>
+ `}
  <details class="th-guide" ${tab==='joints'?'open':''}><summary>Сопротивление стыков · ${t.jointUOhm!==null?'единое '+fmt(t.jointUOhm,4)+' мкОм':jointChoices[t.jointKind]}</summary>
  <div class="th-controls">
  <label>Соединения шин${select('jointKind',t.jointKind,'Тип соединений шин',jointChoices)}</label>
@@ -151,7 +174,7 @@ function draw(m,state){
  <label>Единое R, мкОм${input('jointUOhm',t.jointUOhm,'По типу','Общее R всех стыков, выше приоритета типа',{min:.000001,max:1e6})}</label>
  </div>
  </details>
- <div class="th-head th-subhead"><h3>Распределение по колоннам</h3>${picked?' <button type="button" data-th-reset>Показать все</button>':''}</div>
+ ${blocked?'':`<div class="th-head th-subhead"><h3>Распределение по колоннам</h3>${picked?' <button type="button" data-th-reset>Показать все</button>':''}</div>
  <div class="th-panel-grid">${m.panels.map((c,i)=>`<button type="button" class="th-panel" data-th-panel="${i}" aria-pressed="${picked===c}">
  <span>${panelLabel(c)}</span><b>${wat(c.knownW)} Вт</b><small>${c.deviceCount} ап. · ${c.missing?'Не заполнено: '+c.missing:'Потери'}</small>
  <span class="th-bar">${Object.keys(lab).map(k=>`<i title="${lab[k]}: ${fmt(c[k])} Вт" style="background:${colors[k]};width:${100*(c[k]??0)/max}%"></i>`).join('')}</span></button>`).join('')}</div>
@@ -162,13 +185,14 @@ function draw(m,state){
   'Аппараты, местные пути и прочие потери: <b>'+wat(downstream)+' Вт</b>.'+
   (through.some(r=>r.w===null)?' В транзите есть участки без данных.':'')+
   (picked.missing?' Сумма неполная.':'')+'</div>':''}
+ `}
  <div class="th-table-wrap"><table><thead><tr><th>Колонна</th>${headers[tab].map(k=>'<th>'+k+'</th>').join('')}</tr></thead><tbody>
- ${list.map(r=>{const c=tab==='panels'?r:m.panels.find(x=>x.id===r.panelId);return `<tr><td><b>${c?.n??'—'}</b></td>${rowRender[tab](r,t)}</tr>`}).join('')||
+ ${list.map(r=>{const c=tab==='panels'?r:m.panels.find(x=>x.id===r.panelId);return `<tr><td><b>${c?.n??'—'}</b></td>${rowRender[tab](r,t,blocked)}</tr>`}).join('')||
  `<tr><td colspan="${headers[tab].length+1}">${state.only?'Все данные заполнены.':'Нет строк для выбранных условий.'}</td></tr>`}
  </tbody></table></div>
  </div>`;
 }
-export function thermalHtml(project){return draw(thermalModel(project),{tab:'devices'})}
+export function thermalHtml(project){return draw(thermalModel(project),{tab:'devices'},project)}
 const remembered=new WeakMap();
 export function renderThermal(surface,project,{change,download}={}){
  const previous=remembered.get(surface);
@@ -176,11 +200,12 @@ export function renderThermal(surface,project,{change,download}={}){
  remembered.set(surface,state);
  const m=thermalModel(project);
  if(!m.panels.some(c=>c.id===state.filter))state.filter=undefined;
- surface.innerHTML=draw(m,state);
+ if(m.blockedReason)Object.assign(state,{tab:'devices',only:false,filter:undefined});
+ surface.innerHTML=draw(m,state,project);
  if(!surface.querySelectorAll)return m;
  const on=(selector,type,cb)=>surface.querySelectorAll(selector).forEach(el=>el[type]=()=>cb(el));
  const again=()=>renderThermal(surface,project,{change,download});
- const scroll=surface.querySelector('.th-table-wrap');
+ const scroll=surface.querySelector('.th-table-wrap:not(.th-flow-table)');
  if(state.restore&&scroll){
   surface.scrollTop=state.restore.top;scroll.scrollTop=state.restore.y;scroll.scrollLeft=state.restore.x;
   state.restore=null;
@@ -198,7 +223,7 @@ export function renderThermal(surface,project,{change,download}={}){
    const t=p.thermal&&typeof p.thermal==='object'&&!Array.isArray(p.thermal)?{...p.thermal}:{};
    const row=area==='settings'?t:{...readField(t[area],id)};
    if(value===null)delete row[key];else row[key]=value;
-   if(t.mode!=='balanced'&&(key==='loadPct'||(key==='currentA'&&m.devices.find(r=>r.id===id)?.role==='feeder')))t.mode='custom';
+   if(!isCategory(t.mode)&&t.mode!=='balanced'&&(key==='loadPct'||(key==='currentA'&&m.devices.find(r=>r.id===id)?.role==='feeder')))t.mode='custom';
    if(key==='watts')row.signature=m.devices.find(r=>r.id===id)?.signature;
    if(area!=='settings')t[area]={...t[area],[id]:row};
    p.thermal=t;

@@ -1,5 +1,6 @@
 // Engineering estimate of losses, not a temperature-rise verification or a cable sizing method.
-import {buildGeometry, clone, columnWidth, placements} from './core.mjs';
+import {applyReserve,reserveRoutes} from './thermal-reserve.mjs';
+import {buildGeometry, clone, columnWidth, mainBus, placements} from './core.mjs';
 import {article} from './references.mjs';
 import {pmPlan,pmSources} from './smart-pm.mjs';
 import {WATTS, ACTIVE_MOHM} from './thermal-data.mjs';
@@ -92,11 +93,13 @@ export function lossReference(d,custom={}){
  if(mode==='resistance'&&poles===2&&ref.match(/^[CS]9D/))flags.push('Для 1P+N принято одинаковое R фазного и нейтрального полюсов');
  return {ref,rated,ratedW,source,mode,rMohm,rSource,rWatts,bookW,catalogW,tableCell,catalogSource,signature,flags,conflict};
 }
+const categoryModes=['category2','reserve1','reserve2'];
+const isCategory=t=>categoryModes.includes(t.mode);
 export function thermalSettings(p){
  const t=p.thermal??{};
  const requestedPct=number(t.loadPct,0,100)??100;
  const hasCustom=requestedPct!==100||(p.devices??[]).some(d=>d.role==='feeder'&&number(read(t.devices,d.id)?.currentA)!==null);
- const mode=['peak','balanced','custom'].includes(t.mode)?t.mode:hasCustom?'custom':'peak';
+ const mode=['peak','balanced','custom',...categoryModes].includes(t.mode)?t.mode:hasCustom?'custom':'peak';
  return {mode,requestedPct,
   jointKind:['mixed','bolted','welded','unknown'].includes(t.jointKind)?t.jointKind:'mixed',
   boltedUOhm:number(t.boltedUOhm,1e-6,1e6),weldedUOhm:number(t.weldedUOhm,0,1e6)??0,
@@ -146,6 +149,70 @@ function combine(rows){
  // Fundamental only, phase currents at equal power factor. Add explicit 4P neutral as a conservative allowance.
  a[3]=Math.sqrt(((n[0]-n[1])**2+(n[1]-n[2])**2+(n[0]-n[2])**2)/2)+n[3];return a;
 }
+// Explicit 50/50 design profile only. The protection ratings alone do not set a
+// diversity factor. Each section retains the same local loads in all three states.
+function categoryLoads(p,t,sections,issues){
+ const ss=[sections.get(1),sections.get(2)];
+ const ties=ss.flatMap(s=>s?.ties??[]);
+ if(p.settings.scheme!=='two-tie'||sections.size!==2||ss.some(s=>s?.inputs.length!==1)||
+    ties.length!==1||ties[0].role!=='tie'||ties[0].section!==1)
+  return 'Для режима 50/50 нужны две секции, по одному вводу в каждой и один секционный выключатель.';
+ const inputs=ss.map(s=>s.inputs[0]),tie=ties[0];
+ const placed=new Map(p.columns.map(c=>[c.id,c]));
+ const bad=p.devices.find(d=>!placed.get(d.columnId)?.devices.includes(d.id)||placed.get(d.columnId).section!==d.section);
+ if(bad)return 'Требуется компоновка аппарата '+(bad.name||bad.id)+' на своей секции.';
+ if([...inputs,tie].some(r=>!r.rated||r.poles<3))return 'Проверьте номиналы и полюсность вводов и секционного выключателя.';
+ const main=number(p.settings.mainCurrent,1e-6),bus=number(mainBus(p)?.rating,1e-6);
+ if(!main||!bus)return 'Не определён допустимый ток главной шины.';
+ const cap=Math.min(main,bus,...inputs.map(r=>r.rated)),limit=cap/2;
+ for(const r of [...inputs,tie]){
+  // Feeder overrides are input data. Supply and tie currents are always results here.
+  r.manualA=null;r.neutralA=null;
+ }
+ for(const s of ss){
+  s.source=s.inputs[0];s.limit=limit;
+  const manual=[],automatic=[];
+  for(const r of s.feeders){
+   if(!r.rated)return 'Нет номинала отходящей линии '+r.name+'.';
+   if((r.poles<3||r.neutralA>0)&&!p.settings.neutral)return 'Для линии '+r.name+' требуется нейтраль N.';
+   if(r.manualA>r.rated+.001||r.poles===4&&r.neutralA>r.rated+.001)
+    return r.name+': заданный ток выше номинала '+r.rated+' А.';
+   r.amps=scaled(r,r.manualA??(r.rated*t.loadPct/100));
+   if(r.manualA===null)automatic.push(r);
+   else{manual.push(r);r.basis='Задан Iраб'}
+  }
+  const fixed=combine(manual),demand=combine(automatic);
+  const maxFixed=Math.max(...fixed.slice(0,3));
+  if(maxFixed>limit+.001)return 'Секция '+s.section+': задано '+round(maxFixed)+' А, предел 50/50 — '+limit+' А.';
+  s.demandA=Math.max(...demand.slice(0,3).map((v,i)=>v+fixed[i]));
+  const factor=Math.max(0,Math.min(1,...demand.slice(0,3).map((v,i)=>v?(limit-fixed[i])/v:1)));
+  const pct=t.loadPct*factor;
+  s.loadPct=round(pct);
+  for(const r of automatic){
+   r.amps=scaled(r,r.rated*pct/100);
+   r.basis='Секция '+s.section+' · '+round(pct*100)/100+' % In';
+  }
+  s.amps=combine(s.feeders);
+  if(s.amps[3]>limit+.001)return 'Секция '+s.section+': ток нейтрали превышает '+limit+' А.';
+  s.coincident=true;
+ }
+ if(t.mode!=='category2'){
+  const receiver=ss[t.mode==='reserve1'?1:0];
+  const required=Math.max(...receiver.amps);
+  if(required>tie.rated+.001)return 'Секция '+receiver.section+': нужен переток '+round(required)+' А, секционный выключатель — '+tie.rated+' А.';
+ }
+ const status=applyReserve({p,t,sections,issues,combine});
+ if(status?.invalidReason)return status.invalidReason;
+ const sumA=combine(ss.flatMap(s=>s.feeders));
+ if(sumA.some((a,i)=>a>cap+.001||i<3&&Math.abs(a-inputs[0].amps[i]-inputs[1].amps[i])>.001))
+  return 'Нарушен баланс фазных токов вводов и секций.';
+ const transferred=Math.max(...tie.amps.slice(0,3));
+ for(const s of ss){
+  s.sourceA=Math.max(...s.inputs[0].amps.slice(0,3));
+  s.transferA=!transferred?0:(t.mode==='reserve'+s.section?transferred:-transferred);
+ }
+ return '';
+}
 function operatingState(p,t,issues){
  const devices=[],sections=new Map();
  for(const d of p.devices){
@@ -165,7 +232,12 @@ function operatingState(p,t,issues){
   if(x.role==='feeder')s.feeders.push(x);else if(x.role==='incoming')s.inputs.push(x);else s.ties.push(x);
   devices.push(x);
  }
- for(const s of sections.values()){
+ const category=isCategory(t);
+ if(category){
+  const blockedReason=categoryLoads(p,t,sections,issues);
+  if(blockedReason)return {devices,sections,blockedReason};
+ }
+ if(!category)for(const s of sections.values()){
   const source=s.inputs.find(r=>r.manualA>0)??s.inputs.find(r=>r.manualA!==0);
   s.source=source;
   if(!source)issue(issues,'Секция '+s.section+': нет активного ввода');
@@ -267,6 +339,9 @@ function thermalNetwork(p,t,{devices,sections},issues){
  const panels=p.columns.map((c,i)=>({id:c.id,x:c.x,end:c.x+columnWidth(c),n:i+1,section:c.section}));
  const panelAt=x=>panels.find(c=>x>=c.x&&x<c.end)?.id??null;
  const routes=g.routes,segments=uniqueSegments(routes,issues);
+ const flow=isCategory(t)?reserveRoutes({p,t,sections,geometry:g,segments,issues,pos,combine}):null;
+ if(flow?.invalidReason)return {blockedReason:flow.invalidReason};
+ if(isCategory(t)&&!flow)return {blockedReason:'Не определено распределение тока по шинам.'};
  const cableOwner=r=>membership.get(r.id.replace(/^(?:INPUT|FEEDER|TIE-IN|TIE-OUT)-/,''));
  const terminals=new Map();
  for(const r of routes.filter(r=>r.type==='connection')){
@@ -321,20 +396,21 @@ function thermalNetwork(p,t,{devices,sections},issues){
    const anchor=vertical?(inlet?.x===fixed?inlet.y:hit?.fixed??(p.settings.mainPosition==='bottom'?low:high)):srcX;
    const cuts=[low,high];
    if(horizontal)cuts.push(...panels.map(c=>c.x));
-   if(isMain&&horizontal||vertical)cuts.push(anchor,...taps.map(tap=>tap[axis]));
+   if(flow)cuts.push(...flow.cuts(seg));
+   else if(isMain&&horizontal||vertical)cuts.push(anchor,...taps.map(tap=>tap[axis]));
    const parts=[...new Set(cuts.filter(x=>Number.isFinite(x)&&range(x,low,high)))].sort((a,b)=>a-b);
    for(let j=1;j<parts.length;j++){
     const a=parts[j-1],b=parts[j],q=(a+b)/2,x=horizontal?q:fixed;
     const owner=panelAt(x)??d?.panelId??null;
-    const requested=d?d.amps:vertical?forBus(loadAt(taps,'y',q,anchor)):mainLoad(x);
-    const amps=d?requested:requested.map(x=>Math.min(x,number(r.b?.rating,1e-6)??Infinity));
+    const requested=flow?flow.amps(seg,q):d?d.amps:vertical?forBus(loadAt(taps,'y',q,anchor)):mainLoad(x);
+    const amps=flow||d?requested:requested.map(x=>Math.min(x,number(r.b?.rating,1e-6)??Infinity));
     const label=isMain?'Главная шина':vertical?'Распределительная':d.name+' · перемычка';
     const flags=seg.warning?[seg.warning]:[];
     if(amps.some((a,i)=>a<requested[i]-.001))flags.push('Спрос выше номинала пакета, общий участок ограничен. Проверить сечение');
     if(!owner)flags.push('Вне колонны');
-    if(!d&&srcX===null)flags.push('Не определена точка питания');
-    if(!d&&!branches.length)flags.push('Нет назначенных нагрузок');
-    if(vertical&&!taps.length)flags.push('Нет привязанных отводов');
+    if(!flow&&!d&&srcX===null)flags.push('Не определена точка питания');
+    if(!flow&&!d&&!branches.length)flags.push('Нет назначенных нагрузок');
+    if(!flow&&vertical&&!taps.length)flags.push('Нет привязанных отводов');
     if(!d&&taps.some(tap=>tap.poles<3)&&!p.settings.neutral)flags.push('Проверьте обратный проводник N');
     const desc=sources.bus+' · '+r.id+' · '+axis.toUpperCase()+' '+a+' → '+b+' мм; '+(horizontal?'Y':'X')+' = '+fixed+' мм';
     const rear=d&&acb08.get(d.id),area=number(r.b?.area,1e-6);
@@ -352,7 +428,7 @@ function thermalNetwork(p,t,{devices,sections},issues){
     }
    }
    if(vertical&&hit){
-    contact('tap:'+r.id,'Главная → распределительная',panelAt(fixed),s.section,forBus(combine(taps)).map(x=>Math.min(x,number(r.b?.rating,1e-6)??Infinity)),1,
+    contact('tap:'+r.id,'Главная → распределительная',panelAt(fixed),s.section,flow?flow.tap(r.id):forBus(combine(taps)).map(x=>Math.min(x,number(r.b?.rating,1e-6)??Infinity)),1,
      hit.r.id+' / '+r.id+' · X = '+fixed+' мм',r.b?.rating);
    }
   }
@@ -381,10 +457,21 @@ function thermalScenario(project,mode){
  const p=clone(project),settings={...thermalSettings(p),mode},issues=[];
  settings.loadPct=mode==='peak'?100:settings.requestedPct;
  const state=operatingState(p,settings,issues);let net;
- try{net=thermalNetwork(p,settings,state,issues)}
+ try{if(!state.blockedReason)net=thermalNetwork(p,settings,state,issues)}
  catch(err){
   net={panels:p.columns.map((c,i)=>({id:c.id,n:i+1,section:c.section})),wires:[],joints:[]};
   issue(issues,'Трассы недоступны: '+err.message);
+  if(isCategory(settings))net.blockedReason='Не удалось построить токоведущие пути.';
+ }
+ const blockedReason=state.blockedReason||net?.blockedReason||'';
+ if(blockedReason){
+  issue(issues,blockedReason);
+  const devices=state.devices.map(r=>({...r,amps:[null,null,null,null],w:null,currentA:null,basis:'Нет расчёта'}));
+  const panels=p.columns.map((c,i)=>{
+   const rows=devices.filter(r=>r.panelId===c.id);
+   return {id:c.id,n:i+1,section:c.section,...summary(rows),deviceCount:rows.length};
+  });
+  return {settings,issues,blockedReason,devices,rows:devices,panels,sections:[],total:summary(devices),wires:[],joints:[],auxiliaries:[],meters:[]};
  }
  const {devices}=state,{panels,wires,joints}=net;
  const meterPlan=pmPlan(p);
@@ -415,14 +502,14 @@ function thermalScenario(project,mode){
  const byPanel=panels.map(c=>({...c,...summary(rows.filter(r=>r.panelId===c.id)),deviceCount:devices.filter(d=>d.panelId===c.id).length}));
  const total=summary(rows);
  total.complete=total.complete&&!issues.length;
- return {settings,issues,devices,wires,joints,auxiliaries,meters,rows,panels:byPanel,total,
+ return {settings,issues,blockedReason,devices,wires,joints,auxiliaries,meters,rows,panels:byPanel,total,
   sections:[...state.sections.values()].map(s=>({section:s.section,source:s.source?.id,loadPct:s.loadPct,amps:s.amps,
-   demandA:s.demandA,limit:s.limit,coincident:s.coincident}))};
+   demandA:s.demandA,limit:s.limit,coincident:s.coincident,...(isCategory(settings)?{sourceA:s.sourceA,transferA:s.transferA}:{})}))};
 }
 export function thermalModel(project){
  const peak=thermalScenario(project,'peak'),balanced=thermalScenario(project,'balanced');
  const mode=thermalSettings(project).mode;
- const result=mode==='peak'?peak:mode==='balanced'?balanced:thermalScenario(project,'custom');
+ const result=mode==='peak'?peak:mode==='balanced'?balanced:thermalScenario(project,mode);
  result.comparison={peakW:peak.total.knownW,balancedW:balanced.total.knownW,
   peakComplete:peak.total.complete,balancedComplete:balanced.total.complete,
   manual:balanced.devices.filter(r=>r.role==='feeder'&&r.manualA!==null).length,
@@ -438,11 +525,20 @@ const csvCell=v=>{
 export function thermalCsv(project){
  const m=thermalModel(project),t=m.settings;
  const csv=[['Вид','Секция','Колонна','Позиция','Артикул','In, А','Pном, Вт','R полюса, мОм','L, мм','S, мм²','R, мкОм','Стыков','L1, А','L2, А','L3, А','N, А','Учтённые потери, Вт','Не заполнено','T меди, °C','kAC','Загрузка, %']];
+ const category=isCategory(t);
+ const scenario=({peak:'Отходящие 100%',custom:'Заданные токи',balanced:'В пределах ввода',
+  category2:'II категория · 50/50',reserve1:'Резерв · работает ввод 1',reserve2:'Резерв · работает ввод 2'})[t.mode];
+ if(m.blockedReason){
+  csv.push(['Нет расчёта',null,null,scenario+' · '+m.blockedReason,...Array(17).fill(null)]);
+  return '\uFEFF'+csv.map(row=>row.map(csvCell).join(';')).join('\r\n')+'\r\n';
+ }
  const kinds={device:'Аппарат',copper:'Проводник',joint:'Соединение',aux:'Доп. потери'};
- for(const r of m.rows)csv.push([r.kind==='meter'?'Измерительный прибор':kinds[r.group],r.section,m.panels.find(c=>c.id===r.panelId)?.n??null,r.name,r.ref,r.rated,r.ratedW,r.rMohm,r.lengthMm,r.areaMm2,r.rMicro,r.count,...(r.amps??[null,null,null,null]),r.w,r.w===null?1:null,t.temperature,t.kAC,t.loadPct]);
+ for(const r of m.rows)csv.push([r.kind==='meter'?'Измерительный прибор':kinds[r.group],r.section,m.panels.find(c=>c.id===r.panelId)?.n??null,r.name,r.ref,r.rated,r.ratedW,r.rMohm,r.lengthMm,r.areaMm2,r.rMicro,r.count,...(r.amps??[null,null,null,null]),r.w,r.w===null?1:null,t.temperature,t.kAC,category?(r.rated?r.currentA*100/r.rated:null):t.loadPct]);
  const total=(type,sec,panel,label,w,missing,load)=>[type,sec,panel,label,...Array(12).fill(null),w,missing,t.temperature,t.kAC,load];
- const scenario=t.mode==='peak'?'Отходящие 100%':t.mode==='custom'?'Заданные токи':'В пределах ввода';
- for(const r of [...m.panels,m.total])csv.push(total(r===m.total?'Итого по щиту':'Итого по колонне',r.section,r.n,scenario,r.knownW,r.missing,t.loadPct));
+ if(category)for(const s of m.sections)csv.push(['Нагрузка секции',s.section,null,
+  scenario+' · предел '+s.limit+' А · свой ввод '+round(s.sourceA)+' А · переток '+round(s.transferA)+' А',
+  ...Array(8).fill(null),...s.amps,null,null,t.temperature,t.kAC,s.loadPct]);
+ for(const r of [...m.panels,m.total])csv.push(total(r===m.total?'Итого по щиту':'Итого по колонне',r.section,r.n,scenario,r.knownW,r.missing,category?null:t.loadPct));
  for(const key of ['peak','balanced'])csv.push(total('Расчётный режим',null,null,key==='peak'?'Отходящие 100%':'В пределах ввода',m.comparison[key+'W'],null,key==='peak'?100:t.requestedPct));
  return '\uFEFF'+csv.map(row=>row.map(csvCell).join(';')).join('\r\n')+'\r\n';
 }

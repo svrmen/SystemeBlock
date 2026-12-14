@@ -49,15 +49,19 @@ function plateGraphicOnce(g,c,items,x,y,smart=false){
   const X=x+a.x,Y=y+a.y,W=a.w,H=a.h,isKm=a.kind==='contactor';
   const face=(u,v,w,h,l)=>g.rect(X+u*W,Y+v*H,w*W,h*H,l,id);
   const hole=(u,v,k=.024)=>g.circle(X+u*W,Y+v*H,k*Math.min(W,H),smart?'SMART_MUTED':'LOCK',id);
+  // This is the exact face range; side captions and connection wires stay outside the INSERT.
+  const firstShape=g.shapes.length;
+  const record=()=>{g.shapes[firstShape].motorSymbol={item:a,view:smart?'SMART':'FACE',count:g.shapes.length-firstShape};};
   if(smart){
    face(0,0,1,1,'SMART_DEVICE_FILL');
    const font=Math.min(32,H*.19);
    text(g,X+5,Y+H*.3,W-10,mark(a),font,id,true);
    text(g,X+5,Y+H*.5,W-10,partTitle(a),font*.7,id,true);
    text(g,X+5,Y+H*.7,W-10,ratingTag(a),font*.6,id,true);
+   record();
    continue;
   }
-  const firstShape=g.shapes.length,profile=motorCad(a),size=profile?.index??2;
+  const profile=motorCad(a),size=profile?.index??2;
   face(0,0,1,1,'DEVICE');
   // Top/bottom three-pole terminal banks. The soft-starter display and
   // central three-part contactor moulding follow the supplied CAD examples.
@@ -97,6 +101,7 @@ function plateGraphicOnce(g,c,items,x,y,smart=false){
   face(.155,isKm ? .277:.715,.69,h/H,'MCB_CASE');
   text(g,X+W*.17,Y+H*(isKm ? .277:.715)+h/2,W*.66,mark(a),h*.65,id);
   markMotorCad(g,a,firstShape,X,Y);
+  record();
   // On a bottom-fed plate the contactor ends flush against the QF zone.
   // Mirror both captions as a pair so they never share the same inter-device gap.
   if(!g.motorDetailPass){

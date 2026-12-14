@@ -1,3 +1,4 @@
+import {motorDoorColumns,closedMotorCopper} from './motor-facade.mjs';
 import {paintMotorDetails,paintMotorPlan} from './motor-plate-view.mjs';
 import {isDirectMotorFeed,motorPlate} from './motor-chain.mjs';
 import {avrAssemblyPlan,buildCabinetView,buildGeometry,clone,columnLabel,columnWidth,mainBus,placements} from './core.mjs';
@@ -327,7 +328,7 @@ function nativeRows(installed,bottom){
  }).sort((a,b)=>a.top-b.top);
 }
 
-function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCutaway){
+function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCutaway,openQf=false){
  const {left,top}=g.frontBounds,start=left+mainFrameX(c),center=start+c.width/2;
  const doors=[],reserved=[];
  const tieRow=c.width===1200&&rows.find(row=>row.poses[0].d.role==='tie');
@@ -378,6 +379,10 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
    if(horizontal&&!cutaway){
     const door=`Door Cut-out _SPC${smallCcb.has(d.frame)?250:630}_${d.poles}P_ W700_${ccbHorizontalModules(d)}M_H`;
     doors.push(()=>addBlock(g,door,start,y));
+   }else if(!cutaway&&!openQf&&outgoing&&height===400&&poses.every(({d})=>
+     d.role==='feeder'&&isBreaker(d)&&largeCcb.has(d.frame)&&d.orientation==='vertical'&&!d.motorChain?.integrated)){
+    // One static 8M door per physical row. The open view needs no overlaid leaf.
+    doors.push(()=>addBlock(g,'Door W700_8M_2',start,y));
    }else if(!cutaway&&poses.length===4&&d.poles===3&&smallCcb.has(d.frame)){
     doors.push(()=>addBlock(g,'Door Cut-out _SPC250_3P W700_6M_V',start,y));
    }
@@ -495,6 +500,10 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
  }
  const geometry=buildGeometry(project),model=buildCabinetView(project,geometry),g=cabinetProjection(project,model,'sheet',drawing);
  const incomerCutaways=new Set(project.settings.incomerDoorMode!=='segmented'&&!double?ccbIncomerDoorColumns(project):[]);
+ // Share the native ACB datum only with its matching internal elevation.
+ // The original project and other projections retain their saved slots.
+ if(defaults.size&&!showAutomationInternal&&project.devices.some(d=>d.motorChain))
+  g.motorViewSlots=[];
  const poses=placements(project);
  const {left,top,bottom}=g.frontBounds,planTop=bottom+350;
  const trace=facadeBusTrace(g,geometry);
@@ -526,7 +535,8 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
    }
   }
  }
- addCopper(g,model);
+ const motorDoors=showAutomationInternal?[]:motorDoorColumns(project);
+ addCopper(g,closedMotorCopper(model,motorDoors));
  for(const c of project.columns){
   let x=left+c.x;
   for(const [index,[width,part]] of frameParts(c).entries()){
@@ -536,18 +546,42 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
    }
    x+=width;
   }
+  if(motorDoors.includes(c)){
+   // Full-height 40M door, native 700/1200 x 2000, no inner hardware on the front.
+   addBlock(g,'Door W'+c.width+'_40M',left+mainFrameX(c),top+100);
+   continue;
+  }
   const installed=poses.filter(p=>p.c.id===c.id);
   const individual=project.settings.scheme==='two-one'&&geometry.avrPanel?.columnId&&c.role==='incoming';
   // Placement offsets are measured above the plinth. The motor plate and
   // the 3D breaker both use this datum; do not lower their native QF by 100.
   const integratedMotor=installed.some(({d,motorBoard})=>motorBoard||isDirectMotorFeed(project,d,c));
   const rows=nativeRows(installed,bottom-(c.sharedIncomers||individual||integratedMotor?model.plinthHeight:0));
+  // Vertical W700 8M rows use the mounting datum, not the bottom of the plinth.
+  // Shift only a closed row, including its labels and its complete door.
+  if(!showAutomationInternal&&project.settings.form==='4b'&&c.role==='feeder'&&c.width===700&&
+    !c.sharedIncomers&&!individual&&!integratedMotor&&model.plinthHeight){
+   const shifted=new Set(rows.filter(r=>r.height===400&&r.poses.every(({d})=>
+    d.role==='feeder'&&isBreaker(d)&&catalogCcb(d)&&largeCcb.has(d.frame)&&d.orientation==='vertical'&&!d.motorChain?.integrated)));
+   for(const row of shifted){
+    const y=row.top-model.plinthHeight;
+    if(rows.some(r=>r!==row&&r.top<y+row.height&&r.top+r.height>y))continue;
+    row.cy-=model.plinthHeight;
+    row.top=y;
+   }
+  }
+  if(g.motorViewSlots)for(const row of rows)for(const {d,y} of row.poses){
+   if(!defaults.has(d.id))continue;
+   // An internal solid includes the plinth offset; native rows may already deduct it.
+   const delta=row.cy-(bottom-model.plinthHeight-y);
+   g.motorViewSlots.push([d.id,d.slot+delta/50]);
+  }
   const avr=c.id===avrAssembly?.columnId?{...avrAssembly,inside:showAutomationInternal}:c.id===avrColumn;
   const cutaway=!avr&&c.width===700&&project.settings.form==='2b'&&c.role==='feeder'&&
    installed.length>0&&
    installed.every(({d})=>isModular(d)||catalogCcb(d))&&
    !rows.some(row=>row.top<top+300);
-  nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,model.routes,incomerCutaways.has(c.id));
+  nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,model.routes,incomerCutaways.has(c.id),showAutomationInternal);
  }
  g.shapes.push(...overlay);
  // Do not rely on DWG draw order: a closed door must not expose the IFM plate,
@@ -586,7 +620,8 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
  }
  if(!showAutomationInternal){
   paintMotorPlan(g,project,model,left,planTop);
-  paintMotorDetails(g,project,model,columnLabel);
+  if(!motorDoors.length)paintMotorDetails(g,project,model,columnLabel);
+  else if(g.motorDetailX!=null){g.width=g.motorDetailX;delete g.motorDetailX;}
  }
  for(const {d,x} of poses){
   const size=buswayPlan[d.rating];
