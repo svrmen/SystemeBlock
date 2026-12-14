@@ -9,7 +9,7 @@ import {avrControllerName,drawing} from './drawing.mjs';
 import {moduleRule} from './catalog.mjs';
 import {DIN_WIDTH,isModular,modularSpan} from './modular.mjs';
 import {sharedIncomerLayout} from './layout-rules.mjs';
-import {ccbIncomerDoorColumns} from './ccb-inputs.mjs';
+import {ccbGroupPose,ccbIncomerDoorColumns} from './ccb-inputs.mjs';
 import {IFM_FRONT,SMART_IFM_BLOCK} from './smart-mounting.mjs';
 
 const acbBlocks={
@@ -56,6 +56,26 @@ function catalogCcb(d){
 
 function ccbHorizontalModules(d){
  return smallCcb.has(d.frame)?(d.poles===4?4:3):(d.poles===4?6:4);
+}
+
+function horizontalCcbPlate(d){
+ if(d.orientation!=='horizontal'||!['fixed','plug'].includes(d.mount))return null;
+ const modules=ccbHorizontalModules(d);
+ const name=`MP_SPC${smallCcb.has(d.frame)?250:630}_${d.poles}P_${modules}M_H`;
+ return {name,state:d.mount==='fixed'?'Fixed':'Plug-In',w:600,h:modules*50};
+}
+
+// An actual W700, 2b breaker row only. A null name means the same geometric
+// envelope as buildGeometry, NOT a catalogue plate, an SKU or a WD chassis.
+// Each projection centres it on its own QF datum; do not move other rows.
+export function ordinaryCcbPlate2b(project,d,c,slotHeight){
+ if(project.settings.form!=='2b'||c?.width!==700||!d||d.columnId!==c.id||!c.devices.includes(d.id)||
+    d.kind!=='breaker'||![3,4].includes(d.poles)||!largeCcb.has(d.frame)||d.motorChain||
+    !['vertical','horizontal'].includes(d.orientation)||!['fixed','plug','drawout'].includes(d.mount))return null;
+ const stock=catalogCcb(d)?horizontalCcbPlate(d):null;
+ if(stock)return stock;
+ const height=slotHeight??ccbGroupPose(project,d,c)?.slotHeight??moduleRule(d,'2b').m*50;
+ return {name:null,state:null,w:c.width-70,h:height-(d.orientation==='horizontal'?0:8)};
 }
 
 function addBlock(g,name,x,y,{state=null,sx=1,sy=1,angle=0,layer='NKU_FACADE_BLOCK'}={}){
@@ -258,13 +278,8 @@ function addCopper(g,model,planTop=null){
 function ccbAssembly(g,pose,start,cx,cy,drawPlate=true){
  const {d}=pose,small=smallCcb.has(d.frame),horizontal=d.orientation==='horizontal',four=d.poles===4;
  const w=small?(four?140:105):(four?185:140),h=small?161:256;
- if(horizontal&&drawPlate){
-  const fixed=d.mount==='fixed';
-  const modules=ccbHorizontalModules(d);
-  const name=`MP_SPC${small?250:630}_${d.poles}P_${modules}M_H`;
-  const height=modules*50;
-  if(fixed||d.mount==='plug')addBlock(g,name,start+50,cy-height/2,{state:fixed?'Fixed':'Plug-In'});
- }
+ const plate=drawPlate&&horizontalCcbPlate(d);
+ if(plate)addBlock(g,plate.name,start+50,cy-plate.h/2,{state:plate.state});
  const name=small?`SPC250_${d.poles}p`:four?'SPC630_4p_180':'SPC630_3p';
  const state=d.kind==='switch'?'NA':ccbTripStates[d.trip]??(small?'TMD':'23L');
  const direction=d.role==='incoming'?-1:1;
@@ -337,6 +352,8 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
  const preferred=outgoing?(rows.some(row=>row.height===200)?4:3):null;
  for(const row of rows){
   const {poses,acb,din,height,cy,top:y}=row,d=poses[0].d;
+  const ordinary=ordinaryCcbPlate2b(project,d,c,poses[0].slotHeight);
+  if(ordinary&&!ordinary.name)g.rect(center-ordinary.w/2,cy-ordinary.h/2,ordinary.w,ordinary.h,'MOUNT',d.id);
   if(acb&&isBreaker(d)&&c.width===(d.frame==='ACB3'?1200:700)){
    const [face,door,,doorState]=acb;
    addBlock(g,face,start+50,y,{state:c.width===700?(d.trip==='SystemeLogic X'?'SL X':'ACB'):null});
