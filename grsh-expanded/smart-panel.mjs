@@ -1,4 +1,5 @@
 import {pmPlan} from './smart-pm.mjs';
+import {motorLabel,motorProduct} from './motor-chain.mjs';
 // Signal schedule. A source may provide several logical functions over one physical link.
 // Source rows 5–22 of Таблица_устройств_для_умного_щита.xlsx, panel example rows 4–10
 // of Таблица_устройств_по_колоннам_по_панелям.xlsx and the reviewed panel drawing v5.
@@ -291,6 +292,13 @@ export function signalSchedule(p,placement){
   if(auto&&d.upstream===true&&!['KM','SD'].includes(d.upstreamFrame))
    warnings.push(d.name+' · тип аппарата перед выключателем не подтверждён, его сигналы не учтены.');
   const rows=deviceSignals(d,config,controlled,modular,remote,auto);
+  const km=p.settings.smartPanel&&d.motorChain?.inline&&motorProduct(d,'contactor');
+  if(km?.compactPlate){
+   const position=motorLabel(d,'contactor');
+   rows.push({name:'Положение '+position,signals:'ТС',port:'di',qty:1,position,
+    deviceId:d.id,kmId:'km:inline:'+d.id,via:km.ref+' · вспомогательный контакт → DI',readOnly:true});
+   contactChecks.add('KM · проверьте доступность вспомогательного контакта и согласование с входом DI.');
+  }
   if(rows.some(r=>r.ref==='SPC-OFSD-01-06'))contactChecks.add(ccbContactCheck);
   const ifm=rails.get(d.id),rail=ifm?.label;
   if(ifm&&ifm.id!==dest.id)warnings.push(d.name+' · '+dest.name+' → IFM на другой рейке ('+rail+'). Проверьте длину CCB cord.');

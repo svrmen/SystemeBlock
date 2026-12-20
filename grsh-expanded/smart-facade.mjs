@@ -370,7 +370,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
   const entries=[];
   const overlaps=new Set();
   for(const a of panel.devices){
-   const {d,rows}=a,b=byId.get(d.id);
+   const {d}=a,b=byId.get(d.id),rows=a.rows.filter(q=>!q.kmId);
    if(!b){addWarn((d.name||d.id)+': аппарат отсутствует на физическом фасаде');continue;}
    const box=bounds(b);
    const r=plan.routes.find(v=>v.deviceId===d.id);
@@ -393,7 +393,14 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
      overlaps.add(d.id);overlaps.add(e.a.d.id);
     }
    }
-   entries.push({a,b,box,r,card,rail});
+   entries.push({a:{...a,rows},b,box,r,card,rail});
+   const km=a.rows.find(q=>q.kmId);
+   if(km){
+    const part=d.motorChain.contactor;
+    const body=bounds({...b,x:b.x+200,w:part.h,h:part.w});
+    addCard(ctx,'km',km.kmId,body,[km],{name:km.position,physical:true,sourceDeviceId:d.id,status:'discrete'});
+    txt(body.x+body.w*.29,body.y+body.h+13,body.w*.71,'ТС · 1 DI',12,'SMART_DI',km.kmId);
+   }
   }
   if(overlaps.size)addWarn('Наложение аппаратов: '+[...overlaps].join(', ')+'. Проверьте компоновку.');
   const sg=solidsHere.filter(b=>b.category==='ifm');
@@ -472,6 +479,12 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
    rowOf.get(coord).push(e);
   }
   const channels={di:[],do:[],rtu:[]};
+  for(const q of cards.filter(q=>q.panelId===id&&q.kind==='km'&&q.physical)){
+   const rr=q.rows[0],b=q.bbox,edge=discrete(q.id,rr)[0];
+   const bottom=b.y+b.h;
+   channels.di.push({source:q.id,startX:b.x+b.w*.2,startY:bottom,rowY:b.y,
+    rowBottom:bottom,turnY:bottom+30,rr,edge});
+  }
   const safety=cards.filter(q=>q.panelId===id&&q.physical).map(q=>q.bbox)
    .concat(contacts.filter(q=>q.panelId===id).map(q=>q.bbox));
   for(const row of rowOf.values()){

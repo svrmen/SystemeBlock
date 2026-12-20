@@ -544,7 +544,11 @@ export function planSmartNetwork(project,schedule,mounting){
     warn(index.get(id).name+': не все '+row.port.toUpperCase()+' распределены на показанные станции.');
    }
   }
-  for(const d of panelsIn.get(id)?.devices??[])for(const row of d.rows??[])contact(devices.get(d.d?.id),row);
+  for(const d of panelsIn.get(id)?.devices??[])for(const row of d.rows??[]){
+   const source=row.kmId?node('km',[id,row.kmId],id,row.position,
+    {cardId:row.kmId,sourceDeviceId:d.d.id,readOnly:true}):devices.get(d.d?.id);
+   contact(source,row);
+  }
   for(const [idx,e] of active.entries())if(e.type==='km'&&e.port==='aux'&&e.panelId===id){
    const tag=equipmentId(e,idx);
    for(let j=0;j<count(e.qty);j++){
