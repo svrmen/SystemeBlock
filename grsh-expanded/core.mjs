@@ -785,9 +785,10 @@ function checkMountingPosition(p,d,c,slot,members,plate=false){
  const input=others.find(x=>x.id===c.integratedIncomer);
  if(input&&input.orientation!=='horizontal'&&(input.supply==='top'?s<input.slot+moduleRule(input,p.settings.form).m:s+rule.m>input.slot))
   throw Error('Эта зона нужна для ввода кабеля и подключения вводного автомата.');
- // A complete DIN plate includes the margins used by pack(). Keep
- // the original snap clearance when dropping an individual breaker.
- if(!(plate&&din)&&others.some(x=>!isModular(x)&&x.slot!==s&&(compact||moduleRule(x,p.settings.form).capacity>1)&&
+ // The DIN row already reserves 1M on either side, including when
+ // an individual breaker joins an existing rail next to a CCB row.
+ const existingDin=din&&others.some(x=>x.slot===s&&isModular(x));
+ if(!(din&&plate||existingDin)&&others.some(x=>!isModular(x)&&x.slot!==s&&(compact||moduleRule(x,p.settings.form).capacity>1)&&
   s<x.slot+moduleRule(x,p.settings.form).m+1&&s+rule.m+1>x.slot))
   throw Error('Для подключения оставьте между рядами минимум 1М');
  const overlaps=others.filter(x=>s<x.slot+moduleRule(x,p.settings.form).m&&s+rule.m>x.slot);
