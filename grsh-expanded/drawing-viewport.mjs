@@ -79,18 +79,36 @@ export function drawingViewport(surface, geometry, camera, signal, overview=fals
   step(Math.exp(-delta*.002),event.clientX,event.clientY);
   remember();
  },{passive:false,signal});
- surface.addEventListener('pointerdown',event=>{
-  if (event.button!==1) return;
-  event.preventDefault();
-  pan={pointer:event.pointerId,x:event.clientX+surface.scrollLeft,y:event.clientY+surface.scrollTop};
-  surface.setPointerCapture(event.pointerId);
+ // On a smart drawing, leave a short click with its original SVG target.
+ // Capture only when the user has really started dragging the sheet.
+ let suppressClick=false;
+ if(floating)surface.addEventListener('click',event=>{
+  if(suppressClick&&event.detail!==0){event.preventDefault();event.stopPropagation();}
+  suppressClick=false;
+ },{capture:true,signal});
+ function grab(){
+  surface.setPointerCapture(pan.pointer);
   surface.classList.add('is-panning');
+  pan.active=true;
+ }
+ surface.addEventListener('pointerdown',event=>{
+  if(pan||event.button!==1&&!(floating&&event.button===0))return;
+  suppressClick=false;
+  pan={pointer:event.pointerId,x:event.clientX,y:event.clientY,left:surface.scrollLeft,top:surface.scrollTop};
+  if(event.button===1){event.preventDefault();grab();}
  },{signal});
  surface.addEventListener('pointermove',event=>{
   if (event.pointerId!==pan?.pointer) return;
+  const dx=event.clientX-pan.x,dy=event.clientY-pan.y;
+  if(!pan.active){
+   if(Math.hypot(dx,dy)<4)return;
+   grab();
+   suppressClick=true;
+  }
   if(floating)camera.mode='manual';
-  surface.scrollTo(pan.x-event.clientX,pan.y-event.clientY);
+  surface.scrollTo(pan.left-dx,pan.top-dy);
  },{signal});
+ surface.addEventListener('pointerleave',()=>{if(pan&&!pan.active)pan=null;},{signal});
  const stop=()=>{pan=null;surface.classList.remove('is-panning');remember();};
  for (const type of ['pointerup','pointercancel','lostpointercapture']) surface.addEventListener(type,event=>{
   if (event.pointerId===pan?.pointer) stop();

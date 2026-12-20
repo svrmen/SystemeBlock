@@ -8,6 +8,27 @@ import {protectAvrDevice} from './smart-avr.mjs';
 export const requiresSmart5E=d=>d.kind==='breaker'&&FAMILIES[d.frame]?.family==='CCB';
 export const smartTrip=d=>Number(d.frame.slice(3))<=250?'SystemeLogic 5.2E':'SystemeLogic 5.3E';
 const signalMap={off:'ti',ti:'ti',ts:'both',tsTu:'all',both:'both',all:'all'};
+// An automatic IFM assignment is temporary. Remember the plain board choice
+// on the apparatus itself so a move, rename or board switch cannot detach it.
+export function syncPlainIfm(p){
+ const s=p.settings;
+ const legacy=s.smartAutomationPolicy===2&&s.smartMeasurementPolicy===1&&!s.ifmTracked;
+ for(const d of [...p.devices,...(p.schemeReserve??[])]){
+  if(legacy&&d.plainIfm===undefined&&requiresSmart5E(d)&&d.comm&&
+     d.trip===smartTrip(d)&&['ti','both'].includes(d.ifmSignals)){
+   d.plainIfm=d.smartLegacyIfm??'off';
+  }
+  if(s.smartPanel||d.plainIfm===undefined)continue;
+  const mode=d.plainIfm;
+  if(!Object.hasOwn(signalMap,mode))throw Error('Некорректный исходный режим IFM');
+  d.comm=mode!=='off'&&requiresSmart5E(d);
+  if(d.comm)d.ifmSignals=mode;
+  else delete d.ifmSignals;
+  delete d.plainIfm;
+  delete d.smartLegacyIfm;
+ }
+ if(legacy||automaticSmartSignals(p))s.ifmTracked=true;
+}
 export function smartMeasurement(d,{project=null}={}){
  if(!requiresSmart5E(d))return {relevant:false};
  const trip=smartTrip(d),variant={...d,trip};
@@ -28,6 +49,7 @@ export function smartMeasurement(d,{project=null}={}){
  if(mode!=='ti'&&bscmContactConflict(d))return {relevant:true,code,trip,
   issue:prefix+': для добавления ТИ без потери ТС/ТУ нужно устранить конфликт OF/SDE с BSCM.'};
  const patch={};
+ if(automatic&&d.plainIfm===undefined)patch.plainIfm=rawMode;
  // The legacy request is a project note, not proof of a communicating drive.
  // Keep it apart from IFM telemetry, even after an export and reload.
  if(automatic&&['all','tsTu'].includes(rawMode)&&!d.smartLegacyIfm)patch.smartLegacyIfm=rawMode;
@@ -49,6 +71,7 @@ export function smartMeasurementPlan(p){
  return {changes,skipped};
 }
 export function applySmartMeasurements(p){
+ syncPlainIfm(p);
  if(p.settings.smartPanel)p.settings.smartMeasurementPolicy=1;
  const {changes,skipped}=smartMeasurementPlan(p);
  for(const {d,patch} of changes)Object.assign(d,patch);

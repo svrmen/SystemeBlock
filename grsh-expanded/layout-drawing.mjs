@@ -187,8 +187,11 @@ function frontView(g,p,model,devices,mode) {
    }
   }
   if (inside&&b.category==='frame'&&b.z<40) g.rect(x,y,b.w,b.h,'JAMB',id);
-  if (inside&&!b.motorMount&&b.category==='plate'&&!b.mountSpacer) g.rect(x,y,b.w,b.h,'MOUNT',id);
-  if (inside&&b.category==='dinRail') g.rect(x,y,b.w,b.h,'DIN_RAIL',id);
+  if (inside&&(b.category==='dinRail'||b.category==='plate'&&!b.motorMount&&!b.mountSpacer)){
+   g.rect(x,y,b.w,b.h,b.category==='plate'?'MOUNT':'DIN_RAIL',id);
+   if(b.rowDeviceId)g.shapes.at(-1).rowDeviceId=b.rowDeviceId;
+  }
+  if(inside&&b.category==='inlineKM')drawInlineKM(g,p.devices.find(d=>d.id===id),left+b.x,bottom-b.y);
   if (inside&&b.category==='ifm'){
    g.rect(x,y,b.w,b.h,'DEVICE_CAP',id);
    g.text(x+b.w/2,y+7,b.label,17,'APPARATUS_MARK',null,'right');
@@ -242,9 +245,10 @@ function frontView(g,p,model,devices,mode) {
  for (const c of p.columns) g.rect(left+c.x,top,columnWidth(c),model.height,'COLUMN_HIT',c.id);
  if(inside){
   for(const b of model.solids.filter(b=>b.category==='plate'&&!b.mountSpacer)){
-   const device=p.devices.find(d=>d.id===b.id);
+   const device=p.devices.find(d=>d.id===(b.rowDeviceId??b.id));
    if(!device)continue;
    g.rect(left+b.x-b.w/2,bottom-b.y-b.h/2,b.w,b.h,'PLATE_HIT',device.id);
+   if(b.rowDeviceId)g.shapes.at(-1).rowDeviceId=b.rowDeviceId;
   }
  }
  for (const b of model.solids) {
@@ -372,4 +376,16 @@ export function cabinetProjection(p,model,mode,createDrawing) {
  if (plan)paintMotorPlan(g,p,model,left,planY);
  if (mode==='sheet')paintMotorDetails(g,p,model,columnLabel);
  return g;
+}
+import {motorLabel} from './motor-chain.mjs';
+// The working template has no MC1D40-65 insert. Keep the actual envelope at 1:1.
+export function drawInlineKM(g,d,cx,cy,smart=false){
+ const {h:w,w:h}=d.motorChain.contactor,x=cx-w/2,y=cy-h/2;
+ const body=smart?'SMART_RACK_FILL':'DEVICE',detail=smart?'SMART_MUTED':'DEVICE_CAP';
+ g.rect(x,y,w,h,body,d.id);
+ g.rect(cx-20,y+4,40,h-8,detail,d.id);
+ for(const side of [-1,1]){
+  for(const delta of [-18,0,18])g.circle(cx+side*(w/2-10),cy+delta,4,detail,d.id);
+ }
+ g.text(cx,y-7,motorLabel(d,'contactor'),15,smart?'SMART_MUTED':'COLUMN_TEXT',d.id,'center');
 }

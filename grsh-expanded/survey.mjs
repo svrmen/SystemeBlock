@@ -284,7 +284,7 @@ function deviceRows(p) {
    ['Устройство плавного пуска',d=>d.role==='feeder'&&d.motorChain?.starter?[motorLabel(d,'starter'),d.motorChain.softStarter?.ref].filter(Boolean).join(' · '):''],
    ['Номинальный ток УПП, А',d=>motorCurrent(d,'starter')],
    ['Габариты УПП Ш × В × Г, мм',d=>motorSize(d,'starter')],
-   ['Номер панели пусковой цепи',d=>d.role==='feeder'&&d.motorChain?panels.get(d.motorChain.columnId):''],
+   ['Номер панели пусковой цепи',d=>d.role==='feeder'&&d.motorChain?panels.get(d.motorChain.inline?d.columnId:d.motorChain.columnId):''],
    ...(p.devices.some(d=>d.motorChain?.softStarterCopies?.length)?[
     ['Резервные УПП на плате, без подключения',d=>d.motorChain?.softStarterCopies?.map(a=>a.label+' · '+(a.ref||'контур')).join('; ')||''],
    ]:[]),

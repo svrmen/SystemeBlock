@@ -163,6 +163,9 @@ export function validateSmartProject(p){
  if(smartAvrController!==undefined&&(typeof smartAvrController!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(smartAvrController)))throw Error('Проверьте выбор контроллера АВР');
  if(smartAvrRemote!==undefined&&typeof smartAvrRemote!=='boolean')throw Error('Проверьте режим запросов АВР');
  if(smartRtuMode!==undefined&&!['column','legacy'].includes(smartRtuMode))throw Error('Проверьте распределение RS-485');
+ if(p.settings.smartRemoteIfm!==undefined&&typeof p.settings.smartRemoteIfm!=='boolean')throw Error('Проверьте настройку выноса IFM');
+ if(p.settings.smartGatewayCrossSection!==undefined&&typeof p.settings.smartGatewayCrossSection!=='boolean')throw Error('Проверьте настройку межсекционных связей');
+ if(p.settings.smartShareOverflow!==undefined&&typeof p.settings.smartShareOverflow!=='boolean')throw Error('Проверьте настройку общей линии IFM');
  if(smartSignalProfile!==undefined&&!['max','legacy'].includes(smartSignalProfile))throw Error('Проверьте профиль сигналов');
  if(p.settings.smartAutomationPolicy!==undefined&&![1,2].includes(p.settings.smartAutomationPolicy))throw Error('Проверьте версию автоматического сбора сигналов');
  if(p.settings.smartReservePct!==undefined&&(!Number.isInteger(p.settings.smartReservePct)||p.settings.smartReservePct<0||p.settings.smartReservePct>100))throw Error('Запас должен быть от 0 до 100%');
@@ -290,6 +293,7 @@ export function signalSchedule(p,placement){
   const rows=deviceSignals(d,config,controlled,modular,remote,auto);
   if(rows.some(r=>r.ref==='SPC-OFSD-01-06'))contactChecks.add(ccbContactCheck);
   const ifm=rails.get(d.id),rail=ifm?.label;
+  if(ifm&&ifm.id!==dest.id)warnings.push(d.name+' · '+dest.name+' → IFM на другой рейке ('+rail+'). Проверьте длину CCB cord.');
   if(rows.length)linked++;
   if(config.type==='ccb'&&d.comm&&['ti','both','all'].includes(config.mode)&&!article(d)?.code?.endsWith('C'))
    warnings.push(d.name+' · ТИ: подтвердите коммуникационное исполнение по точному референсу');
@@ -341,6 +345,8 @@ export function signalSchedule(p,placement){
  const gate400=extras.filter(e=>e.active&&e.type==='gate400'&&e.panel).reduce((n,e)=>n+e.qty,0);
  if(totals.zigbee>50*gate400)warnings.push('Для TAG проверьте число SystemeGate 400 и распределение: до 50 TAG на подтверждённый шлюз.');
  const routing=planSmartPanels(panels,extras,{reservePct:p.settings.smartReservePct??20,smartRtuMode:p.settings.smartRtuMode,
+  smartGatewayCrossSection:p.settings.smartGatewayCrossSection,
+  smartShareOverflow:p.settings.smartShareOverflow,
   smartIoSelection:p.settings.smartPanel===true,panelWidths:Object.fromEntries(p.columns.map(c=>[c.id,c.width]))});
  const model={panels,totals,linked,extras,warnings,pmPlan:pm,ifmCount:rails.size+placement.unplaced.length,routing};
  if(p.settings.smartPanel&&p.settings.avr)model.avrProfile=buildSmartAvrProfile(p,model);

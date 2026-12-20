@@ -11,7 +11,7 @@ import {links,signalSchedule} from './smart-panel.mjs';
 import {planSmartPanels} from './smart-routing.mjs';
 import {IFM_FRONT,SMART_IFM_BLOCK,planSmartMounting} from './smart-mounting.mjs';
 import {planSmartNetwork} from './smart-network.mjs';
-import {discreteIndex,assignmentText,routeDiscrete,sliceName} from './smart-discrete.mjs';
+import {discreteIndex,assignmentText,routeDiscrete,localOutputs,localInputs,sliceRoutes,sliceName,motorCommandGroups} from './smart-discrete.mjs';
 import {drawMeter,meterTitle,meterNote} from './smart-pm-drawing.mjs';
 import {drawSmartNetwork} from './smart-network-drawing.mjs';
 
@@ -56,12 +56,14 @@ function panelPlan(c,model,routing){
 
 // A pure shape source shared by web svg() and the AutoCAD drawingScript() emitter.
 // panelIds selects a contiguous run without renumbering or re-laying out its devices.
-export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}){
+export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,directIO=false}={}){
  const p=clone(project);
  normalizeColumns(p);
  const cols=activePanels(p,panelIds);
  const solids=buildCabinetView(p);
- const schedule=model??signalSchedule(p,solids.communications);
+ // Coordinates and links must come from the same snapshot, including after a
+ // move when the caller still holds a schedule referencing mutable devices.
+ const schedule=withNetwork||!model?signalSchedule(p,solids.communications):model;
  const routing=schedule.routing??planSmartPanels(schedule.panels,schedule.extras,{reservePct:p.settings.smartReservePct??20});
  const contexts=cols.map(c=>panelPlan(c,schedule,routing));
  const mounting={rails:[],items:[],unplaced:[],reservePct:routing.assumptions.reservePct,planningOnly:true};
@@ -205,6 +207,8 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
  Object.assign(mounting,planSmartMounting(p,{...solids,solids:[...solids.solids,...byId.values(),...exactPlates]},{...schedule,routing}));
  if(withNetwork)smart.network=planSmartNetwork(p,{...schedule,routing},mounting);
  const discrete=discreteIndex(smart.network);
+ const compactIO=directIO||p.settings.smartRtuMode==='column'||p.settings.smartAutomationPolicy===2;
+ const commands=motorCommandGroups(smart.network?.links.filter(q=>compactIO||q.ioCardId));
  for(const ctx of contexts){
   const {c,panel,plan,gateways,others,km,width,batch,kmBatch}=ctx;
   const x=xx(c.x),right=x+width,main=xx(mainFrameX(c)),center=main+c.width/2,id=c.id;
@@ -325,6 +329,14 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
    const h=plateHeight(part);
    if(h)rect({x:at,y,w:600,h},'SMART_RACK_FILL',id);
   }
+  for(const did of c.devices){
+   const pos=byId.get(did),d=p.devices.find(q=>q.id===did);
+   if(pos&&d?.motorChain?.inline){
+    const cx=xx(pos.x)+200,cy=yy(pos.y);
+    rect({x:cx-17.5,y:cy-75,w:35,h:150},'SMART_MUTED',did);
+    drawInlineKM(g,d,cx,cy,true);
+   }
+  }
   for(const s of solidsHere){
    if(s.category==='door'&&s.individual)rect(bounds(s),'SMART_MUTED',id);
    if(s.category==='dinRail'){
@@ -409,8 +421,13 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
     r.type==='gw'?'ШЛЮЗ / DIN':'IO200 / DIN';
    const railText=family+(dense?' ':' · ')+r.slot+'М · '+(dense?'зап.':'запас ')+r.reserveMM+' мм'+
     (r.separateSupplySpace?' · БП и клеммы отдельно':'');
-   txt(box.x+inset,box.y+13,railWidth,railText,Math.min(15,railWidth/(railText.length*.55)),'SMART_MOUNT',key);
-   for(const a of mounting.items.filter(a=>a.panelId===id&&a.railSlot===r.slot)){
+   const onRail=mounting.items.filter(a=>a.panelId===id&&a.railSlot===r.slot);
+   // Leave the approach above the actual DO slice open, not under its DIN title.
+   const endDO=Math.max(0,...onRail.filter(a=>/^SM(21|31)/.test(a.code)).map(a=>bounds(a).x+a.w));
+   const shift=withNetwork&&compactIO&&endDO?Math.min(railWidth*.55,Math.max(0,endDO+18-box.x-inset)):0;
+   const titleW=railWidth-shift-(shift?Math.min(65,railWidth*.2):0);
+   txt(box.x+inset+shift,box.y+(shift?10:13),titleW,railText,Math.min(15,titleW/(railText.length*.55)),'SMART_MOUNT',key);
+   for(const a of onRail){
     const b=bounds(a),aid=key+':'+a.uid;
     if(a.status==='space')dashedBox(b,'SMART_MOUNT',aid);else rect(b,'SMART_MOUNT_FILL',aid);
     const code=a.code.startsWith('SM21')?'DI':a.code.startsWith('SM31')?'DO':a.code.startsWith('SM110')?'ECAT':a.code==='SMTER0100'?'T':a.status==='space'?'рез.':'GW';
@@ -465,7 +482,11 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
    for(const e of row){
     const {d,rows}=e.a,b=e.box;
     for(const port of ['di','do','rtu']){
-     const records=rows.filter(q=>q.port===port).flatMap(rr=>discrete(d.id,rr).map(edge=>({rr,edge})));
+     const records=rows.filter(q=>q.port===port).flatMap(rr=>discrete(d.id,rr).flatMap(edge=>{
+      if(!commands.has(edge?.id))return [{rr,edge}];
+      const combined=commands.get(edge.id);
+      return combined?[{rr:{...rr,name:combined.contact,via:combined.via},edge:combined}]:[];
+     }));
      for(const [i,{rr,edge}] of records.entries()){
       if(port==='rtu'&&(!pathOk(e.r)||!terminal.has(e.r.gatewayId)))continue;
       const aux=rr.contactKey&&e.card.contacts.find(o=>o.key===rr.contactKey);
@@ -474,7 +495,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
       const fraction=aux ? .5 : port==='rtu'&&e.card.di ? .8 :
        e.card.rtu&&port==='di'?.46*pos:e.card.rtu&&port==='do'?.54+.46*pos:pos;
       const upper=port!=='do',startY=upper?at.y:at.y+at.h;
-      groups[port].push({source:d.id,startX:at.x+at.w*fraction,startY,rowY:hi,rr,r:e.r,edge});
+      groups[port].push({source:d.id,startX:at.x+at.w*fraction,startY,rowY:hi,rowBottom:lo,rr,r:e.r,edge});
      }
     }
    }
@@ -518,16 +539,45 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
    const edgeSpace=Math.min(clearance[key],Math.max(25,free-12));
    const bindCount=new Set(list.map(r=>r.edge?.ioCardId).filter(Boolean)).size;
    const bindingSpace=Math.min(ioW*.38,bindCount*10+8);
-   info[key+'Binding']={space:bindingSpace,count:bindCount};
-   for(const {item:r,points,bundle} of routeDiscrete(list,{input,left:x,right,box,yFree:tailY,edgeSpace,bindingSpace})){
+   const compact=withNetwork&&!km.length&&plan.ioSelection&&compactIO;
+   const localCards=cards.filter(c=>c.panelId===id);
+   const fan=input&&compact?localInputs(list,{cards:localCards,main}):
+    !input&&withNetwork&&!km.length&&list.some(r=>r.edge?.linkIds||r.edge?.automated)&&localOutputs(list,{
+    cards:localCards,main,width:c.width,existing:paths.filter(q=>q.panelId===id),
+    obstacles:dryItems.concat(g.shapes.filter(q=>q.type==='text'&&q.x>=main&&q.x<=main+c.width).map(q=>{
+     const w=Math.max(8,q.size)*.9*q.text.length*(q.widthFactor||1),h=Math.max(8,q.size)*1.17;
+     return {x:q.x-w/2,y:q.y-h/2,w,h};
+    }))
+   });
+   const local=fan||(withNetwork&&compactIO&&sliceRoutes(list,{cards:localCards,main,width:c.width,input}));
+   const missing=!!local&&local.some(q=>q.unplaced);
+   info[key+'Binding']={space:bindingSpace,count:local?0:bindCount,direct:!!local&&!missing,missing};
+   for(const {item:r,points,bundle,unplaced} of local||routeDiscrete(list,{input,left:x,right,box,yFree:tailY,edgeSpace,bindingSpace})){
     const e=r.edge;
-    const target=e&&!e.open?(input?e.to:e.from):!withNetwork&&plan.ioStations?'io:'+id:null;
+    const target=e&&!e.open&&!unplaced?(input?e.to:e.from):!withNetwork&&plan.ioStations?'io:'+id:null;
+    if(unplaced&&!input&&e?.automated){
+     // Keep the command visible without implying that an unmounted
+     // output slice (or an output in the next panel) is connected.
+     const [sx,sy]=points[0];
+     const next=Math.min(BOTTOM-solids.plinthHeight,...dryItems.filter(b=>b.y>sy&&sx>=b.x&&sx<=b.x+b.w).map(b=>b.y));
+     const length=Math.min(88,next-sy-16);
+     if(length>16){
+      points[1]=[sx,sy+length];
+      g.circle(sx,sy+length+5,5,'SMART_DO',r.source);
+      const end=sy+length;
+      const label=e.ioRef?'IO200 не размещён':'DO не назначен';
+      const w=Math.min(175,Math.max(sx-main,main+c.width-sx)-22);
+      const tx=sx>main+c.width/2?sx-w-12:sx+12;
+      if(list.length===1&&!dryItems.some(b=>tx<b.x+b.w&&tx+w>b.x&&end-10<b.y+b.h&&end+10>b.y))
+       txt(tx,end,w,(e.qty||1)+' DO · '+label,13,'SMART_DO',r.source);
+     }
+    }
     path(ctx,r.source,key,points,{qty:e?.qty??r.rr.qty,target,open:!target,via:r.rr.via,
      projectedOnly:!!(r.rr.projectedOnly||e?.projectedOnly),automated:!!(r.rr.automated||e?.automated),
      status:r.rr.projectedOnly||e?.projectedOnly?'reserve':e?.status??(target?'unassignedChannels':'required'),bundle,linkId:e?.id??null,
      contact:r.rr.name,contactKey:r.rr.contactKey??null,contactRef:r.rr.ref??e?.contactRef??null,
      ioCardId:e?.ioCardId??null,ioRef:e?.ioRef??null,ioIndex:e?.ioIndex??null,stationIndex:e?.stationIndex??null,
-     channelFrom:e?.channelFrom??null,channelTo:e?.channelTo??null,channel:null,assignment:assignmentText(e,smart.network)});
+      ...(e?.linkIds?{linkIds:e.linkIds}:{}),channelFrom:e?.channelFrom??null,channelTo:e?.channelTo??null,channel:null,assignment:assignmentText(e,smart.network)});
    }
   }
   channels.rtu.sort((a,b)=>a.startY-b.startY);
@@ -597,7 +647,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
    else label(.45,'Нет сигналов',font*.86,'SMART_MUTED');
    const motor=a.type==='ccb'&&mod?.signals?.includes('ТУ');
    const command=card.projectedOnly?'Резерв':cmd||(motor?'ТУ · Motor COM':'');
-   const controls=join([command,kmLinked?'KM/K':'',card.do?card.do+' DO':''],' ');
+   const controls=join([command,kmLinked?'KM/K':'',card.do?card.do+' DO':''],withNetwork?' · ':' ');
    const body=mod?(a.type==='ccb'?(mod.via.includes('BSCM')?'BSCM + IFM':'IFM'):
     mod.via?.includes('RCU')?'RCU?':'SPA-SCM?'):a.remote?.di?'OF/SD':rows.filter(rr=>rr.port==='di').map(rr=>rr.name).join(' / ');
    label(.62,join([body,card.di?card.di+' DI':'']),font*.91,mod?'SMART_RTU':card.di?'SMART_DI':'SMART_MUTED');
@@ -627,8 +677,19 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
   const noteL=(!ctx.kmRows&&channels.di.length>5)||info.diBinding?.count?interfaces[0]+ioW+6:x+64;
   const noteR=(!ctx.kmRows&&channels.do.length>5)||info.doBinding?.count?interfaces[2]-6:right-64;
   txt(noteL,BOTTOM+23,noteR-noteL,issue||join(['Панель '+(panel.index+1),width+' × '+solids.height+' мм','RTU: '+plan.rtu]),17,issue?'SMART_WARN':'SMART_HEAD',id);
+  // When every branch has a physical destination, the station and its
+  // capacities are already present on the rail and in the detail inspector.
+  const landed=withNetwork&&stationCount&&stationPlaced===stationCount&&
+   ['di','do'].every(k=>!plan[k]||info[k+'Binding']?.direct&&
+    paths.filter(q=>q.panelId===id&&q.port===k&&!q.open&&q.ioCardId).reduce((n,q)=>n+q.qty,0)===plan[k]);
+  if(landed)continue;
+  if(withNetwork&&compactIO&&(plan.di||plan.do||stationCount)){
+   if(stationPlaced<stationCount||info.diBinding?.missing||info.doBinding?.missing)
+    txt(main+8,BOTTOM+57,c.width-16,stationPlaced<stationCount?'IO200 · нет места на рейке':'Проверьте назначение каналов',17,'SMART_WARN',id);
+   continue;
+  }
   txt(noteL,BOTTOM+57,noteR-noteL,km.length?'Отдельные КМ':
-   plan.di||plan.do?'Дискретные входы и выходы':'Шлюзы: '+plan.gatewaysAssigned+' · RTU: '+plan.rtu,
+   plan.di||plan.do?'Сводка каналов панели':'Шлюзы: '+plan.gatewaysAssigned+' · RTU: '+plan.rtu,
    15,'SMART_MUTED',id);
   if(plan.di||plan.do||stationCount){
    for(const [i,key] of ['di','io','do'].entries()){
@@ -641,12 +702,12 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
      if(stationCount){
       const summary=paths.filter(o=>o.panelId===id&&['di','do'].includes(o.port)).map(o=>({
        name:join([g.objectLabels.get(o.id),o.contact]),port:o.port,signals:o.qty+' '+o.port.toUpperCase(),via:o.assignment||o.via}));
-      addCard(ctx,'io',keyIO,cell,[],{name:'SystemePLC IO200',qty:stationCount,extraIds:ctx.io.map(e=>e.id),port:'ethercat',rows:summary,provisional:estimated});
+      addCard(ctx,'io',keyIO,cell,[],{name:'Сводка каналов IO200',summary:true,qty:stationCount,extraIds:ctx.io.map(e=>e.id),port:'ethercat',rows:summary,provisional:estimated});
      }
-     txt(cell.x+3,cell.y+20,ioW-6,stationCount?'IO200 × '+stationCount+(estimated?' · авто':''):'Нет станции',15,stationCount?'SMART_TCP':'SMART_WARN',id);
+     txt(cell.x+3,cell.y+20,ioW-6,stationCount?'IO200 · сводка':'Нет станции',15,stationCount?'SMART_TCP':'SMART_WARN',id);
      txt(cell.x+3,cell.y+46,ioW-6,stationCount?'EtherCAT':'Потребность',15,stationCount?'SMART_ECAT':'SMART_MUTED',id);
      const unplaced=withNetwork&&stationPlaced<stationCount;
-     const note=unplaced?'Нет места: '+(stationCount-stationPlaced)+' из '+stationCount:stationCount&&plan.ioSelection?'Каналы':'Без назначения';
+     const note=unplaced?'Нет места: '+(stationCount-stationPlaced)+' из '+stationCount:stationCount&&plan.ioSelection?(withNetwork?'На рейке: ':'Станций: ')+stationCount:'Без назначения';
      txt(cell.x+3,cell.y+70,ioW-6,note,12,unplaced?'SMART_WARN':'SMART_MUTED',id);
      if(stationCount)path(ctx,keyIO,'ethercat',[[cell.x+ioW/2,cell.y+88],[cell.x+ioW/2,cell.y+114]],{status:'unassigned',open:true});
     }else{
@@ -686,3 +747,4 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false}={}
  if(smart.network)drawSmartNetwork(g,smart.network,{top:74,topY:74,topHeight:128,bottom:IO_TOP+170});
  return g;
 }
+import {drawInlineKM} from './layout-drawing.mjs';

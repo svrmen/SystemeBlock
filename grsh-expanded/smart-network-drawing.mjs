@@ -271,10 +271,14 @@ function planUlpBundles(edges,nodes,panels,boxes,bounds,existing){
   const occupied=fixed.filter(o=>o.l<right&&o.r>left&&o.t<maxY&&o.b>minY);
   const rows=items.map(({s})=>items.filter(q=>Math.abs(cy(q.s)-cy(s))<Math.min(q.s.h,s.h)*.5));
   const targetY=by(items[0].t)+1.8;
+  // ULP plugs remain on the lower edge of the IFM. When its rail is
+  // above the breakers, the first feeder takes the innermost vertical run.
+  const overhead=items.every(q=>q.s.y>targetY);
   let best=null;
   // Outer conductors start at the outermost feeder and wrap around their
   // neighbours. Ranks are derived from actual rail coordinates, not QF names.
-  search:for(const pitch of [8,6])for(const side of [1,-1]){
+  const primary=!overhead&&items.some(q=>cy(q.s)<cy(items[0].s))?-1:1;
+  search:for(const pitch of [8,6])for(const side of [primary,-primary]){
    const start=side===1?x2+18:x1-18;
    const sideOf=o=>(side===1?o.r+9:o.l-9);
    const xs=uniq([start,...obstacles.map(sideOf),...occupied.map(sideOf)])
@@ -287,7 +291,7 @@ function planUlpBundles(edges,nodes,panels,boxes,bounds,existing){
      let score=0,intersections=0,validPlan=true;
      for(const [i,item] of items.entries()){
       const {s,t,a,b}=item,rank=side===1?n-i-1:i;
-      const trunk=base+side*rank*pitch,tail=targetY+foot+rank*pitch;
+      const trunk=base+side*(s.y>targetY?n-1-rank:rank)*pitch,tail=targetY+foot+rank*pitch;
       const row=rows[i],above=mode==='top',dir=above?-1:1;
       const at=mode==='side'?[side===1?rx(s):s.x,cy(s)]:[cx(s),above?s.y:by(s)];
       const rowEdge=above?Math.min(...row.map(q=>q.s.y)):Math.max(...row.map(q=>by(q.s)));
@@ -311,10 +315,10 @@ function planUlpBundles(edges,nodes,panels,boxes,bounds,existing){
      if(!validPlan)continue;
      score+=intersections*1000000+(8-pitch)*50*n;
      if(!best||score<best.score)best={score,paths,side,pitch,intersections};
-     // The first completely clear right-hand run avoids adding individual
+     // The first completely clear run on the preferred side avoids individual
      // detours to save just a few millimetres. Use the same conventions on
      // subsequent panels of the row.
-     if(!intersections&&score<Infinity&&pitch===8&&side===1)break search;
+     if(!intersections&&score<Infinity&&pitch===8&&side===primary)break search;
     }
    }
   }
@@ -336,13 +340,19 @@ function planUlpBundles(edges,nodes,panels,boxes,bounds,existing){
 function planEthernetFan(edges,nodes,panels,boxes,bounds,fixed){
  const groups=new Map();
  for(const e of edges){
-  const a=nodes.get(e.a),b=nodes.get(e.b);
+  // Plan the PLC-to-first-station leg from the physical IO200 towards
+  // the top, then return it in the true direction. IO-to-IO stays a chain.
+  const reverse=e.kind==='ethercat'&&nodes.get(e.a)?.kind==='plc'&&nodes.get(e.b)?.kind==='io';
+  const a=nodes.get(reverse?e.b:e.a),b=nodes.get(reverse?e.a:e.b);
+  const s=reverse?e.bLead:e.aLead,t=reverse?e.aLead:e.bLead;
   const star=lan(e)&&b?.kind==='switch';
   const local=e.kind==='avr'&&e.logicalOnly&&b?.kind==='avr'&&!!b.card;
-  if(!(star||local)||e.open||!e.aLead||!e.bLead||a?.offView||b?.offView||topDevice(a)||
-     e.bLead.side!=='bottom'||e.status==='missing')continue;
+  if(!(star||local||reverse&&!a.logical&&panels.get(a.panelId)?.bays?.length)||
+     e.open||!s||!t||a?.offView||b?.offView||topDevice(a)||t.side!=='bottom'||e.status==='missing')continue;
   if(!groups.has(b))groups.set(b,[]);
-  groups.get(b).push({e,a,s:e.aLead,t:e.bLead});
+  const shared=reverse&&s.side==='top'&&[...nodes.values()].some(n=>n.kind==='ifm'&&n.panelId===a.panelId&&n.bbox&&Math.abs(n.bbox.y-a.bbox.y)<10);
+  const high=[s.q[0],s.p[1]-26];
+  groups.get(b).push({e,a,s:shared&&isClear(s.q,high,boxes)?{...s,q:high}:s,t,reverse});
  }
  const tracks=[];
  for(const line of fixed)for(let i=1;i<line.points.length;i++){
@@ -351,7 +361,7 @@ function planEthernetFan(edges,nodes,panels,boxes,bounds,fixed){
  }
  for(const [sw,items] of [...groups].sort(([a],[b])=>Number(a.kind==='avr')-Number(b.kind==='avr'))){
   if(items.length>32)continue; // large imports use the bounded grid router
-  const bottom=by(sw.bbox),first=bottom+(sw.kind==='avr'?14:22),used=[],ready=[];
+  const bottom=by(sw.bbox),first=bottom+(sw.kind==='avr'?14:sw.kind==='plc'?94:22),used=[],ready=[];
   const X=uniq([...boxes.flatMap(o=>[o.l-7,o.r+7]),...tracks.filter(o=>o.vertical).flatMap(o=>[o.l-8,o.l+8])]);
   items.sort((a,b)=>a.s.q[0]-b.s.q[0]);
   for(const item of items){
@@ -360,7 +370,13 @@ function planEthernetFan(edges,nodes,panels,boxes,bounds,fixed){
    const lo=Math.max(bounds.l,p&&sx>=p.x&&sx<=rx(p)?p.x+5:bounds.l,s.side==='right'?sx:bounds.l);
    const hi=Math.min(bounds.r,p&&sx>=p.x&&sx<=rx(p)?rx(p)-5:bounds.r,s.side==='left'?sx:bounds.r);
    const score=x=>Math.abs(sx-x)+.32*Math.abs(tx-x)+(Math.abs(x-tx)<.01?0:30);
-   const candidates=uniq([sx,tx,...X]).filter(x=>x>=lo&&x<=hi).sort((a,b)=>score(a)-score(b));
+   const bays=item.reverse||a.kind==='pm'?panels.get(a.panelId)?.bays??[]:[];
+   const lanes=bays.flatMap(bay=>{
+    const xs=[];
+    for(let x=bay.x+22;x<=rx(bay)-22;x+=10)xs.push(x);
+    return xs;
+   });
+   const candidates=uniq(lanes.length?lanes:[sx,tx,...X]).filter(x=>x>=lo&&x<=hi).sort((a,b)=>score(a)-score(b));
    let best=Infinity;
    for(const x of candidates){
     let cost=score(x);
@@ -376,6 +392,9 @@ function planEthernetFan(edges,nodes,panels,boxes,bounds,fixed){
       if(z.t>first&&z.t<sy&&z.l<=x&&x<=z.r)cost+=52;
      }
     }
+    // Keep dense existing dry-contact combs clear. If no such path
+    // exists, let the obstacle router choose a detour around them.
+    if(item.reverse&&cost>score(x))continue;
     if(cost<best){best=cost;item.x=x;}
    }
    if(Number.isFinite(best)){used.push(item.x);ready.push(item);}
@@ -396,7 +415,7 @@ function planEthernetFan(edges,nodes,panels,boxes,bounds,fixed){
   let prev=sw.bbox.x+inset-portPitch;
   for(const [i,item] of ready.entries()){
    const lo=prev+portPitch,hi=rx(sw.bbox)-inset-portPitch*(ready.length-i-1);
-   const target=item.x>=lo&&item.x<=hi?item.x:ports[i];
+   const target=sw.kind==='plc'||item.x>=lo&&item.x<=hi?item.x:ports[i];
    item.dest=prev=Math.min(hi,Math.max(lo,target));
   }
   const laneCount=Math.max(1,ready.filter(v=>v.x<v.dest).length,ready.filter(v=>v.x>v.dest).length);
@@ -411,7 +430,11 @@ function planEthernetFan(edges,nodes,panels,boxes,bounds,fixed){
    const points=simplify([s.p,s.q,[x,s.q[1]],[x,y],[dest,y],[dest,bottom]]);
    t.p=[dest,bottom];t.q=[dest,bottom+10];
    e.fan={riser:x,landing:dest,straight,lane:straight?null:y};
-   e.fanPoints=points;
+   if(item.reverse||item.a.kind==='pm'){
+    const bay=panels.get(item.a.panelId)?.bays?.find(o=>x>=o.x&&x<=rx(o));
+    if(bay)Object.assign(e.fan,{bayKind:bay.kind,bayPanelId:bay.panelId});
+   }
+   e.fanPoints=item.reverse?points.reverse():points;
    // Subsequent groups (e.g. SR2's local AVR links) cannot reuse the same
    // vertical or horizontal track as this Ethernet run.
    for(let i=1;i<points.length;i++){
@@ -474,7 +497,14 @@ function router(bounds,boxes,edges,existing){
   const [x,y]=t.q;xs.push(x,t.p[0]);ys.push(y,t.p[1]);
   if(!e.jumper){xs.push(x-6,x+6);ys.push(y-6,y+6);}
  }
- for(const a of existing)for(const [x,y] of a.points){xs.push(x);ys.push(y);}
+ // Reserve transverse tracks directly under the ULP returns. Without these
+ // grid coordinates a clear path can be pushed into the dimension strip.
+ const tails=new Map();
+ for(const a of existing){
+  for(const [x,y] of a.points){xs.push(x);ys.push(y);}
+  if(a.port==='ulp'&&a.bundle)tails.set(a.bundle.key,Math.max(tails.get(a.bundle.key)??0,a.bundle.tail));
+ }
+ for(const y of tails.values())ys.push(y+12,y+22);
  const X=uniq(xs.filter(v=>v>=bounds.l&&v<=bounds.r)),Y=uniq(ys.filter(v=>v>=bounds.t&&v<=bounds.b));
  const w=X.length,h=Y.length,N=w*h;
  const xi=new Map(X.map((v,i)=>[v,i])),yi=new Map(Y.map((v,i)=>[v,i]));
@@ -490,7 +520,7 @@ function router(bounds,boxes,edges,existing){
   if(x1>=x2||y1>=y2||![x1,x2,y1,y2].every(Number.isFinite))continue;
   for(let y=y1;y<y2;y++)solid.fill(1,y*w+x1,y*w+x2);
  }
- function record(points,isDry=false){
+ function record(points,isDry=false,cord=false){
   for(let i=1;i<points.length;i++){
    const [x,y]=points[i-1],[u,v]=points[i];
    const a=xi.get(x)+w*yi.get(y),b=xi.get(u)+w*yi.get(v);
@@ -502,7 +532,7 @@ function router(bounds,boxes,edges,existing){
    while(high+1<values.length&&values[high+1]-coord<5)high++;
    for(let j=Math.min(a,b);j<Math.max(a,b);j+=step){
     for(let q=low;q<=high;q++)occ[j+(vert?N:0)+(q-base)*(vert?1:w)]=1;
-    cross[j]|=vert?2:1;
+    cross[j]|=cord?(vert?10:5):(vert?2:1);
     if(isDry){
      dry[j]|=vert?2:1;
      dry[j+step]|=vert?2:1;
@@ -510,9 +540,9 @@ function router(bounds,boxes,edges,existing){
    }
   }
  }
- existing.forEach(e=>record(e.points,e.port==='di'||e.port==='do'));
+ existing.forEach(e=>record(e.points,e.port==='di'||e.port==='do',e.port==='ulp'));
  for(const e of edges)for(const t of [e.aLead,e.bLead])if(t)record([t.p,t.q]);
- function find(a,b,bridge,upstream,binding,ethercat){
+ function find(a,b,bridge,upstream,binding,ethercat,interpanel){
   if(bridge){
    // Last IFM and its gateway on one DIN rail: turn in the narrow gap
    // between them, not across the whole row of modules or through its label.
@@ -560,12 +590,17 @@ function router(bounds,boxes,edges,existing){
    const next=(to,vert,len)=>{
     if(solid[to])return;
     const turn=(pos>=N)!==vert?32:0;
-    const line=occ[Math.min(k,to)+(vert?N:0)]?(binding?len*80+1200:len*9+20):0;
+    // Sharing even one short grid edge visually joins independent circuits.
+    // Prefer a perpendicular crossing or a wider detour over that ambiguity.
+    const cell=Math.min(k,to);
+    const line=(cross[cell]&(vert?2:1))?5000+len*80:
+     occ[cell+(vert?N:0)]?(binding?len*80+1200:len*9+20):0;
     // A transverse feeder is cheap to draw individually but turns an
     // adjacent 20-DI bundle into a lattice. Route transit buses around
     // the whole fan before considering an unavoidable crossing.
     const crossing=(dry[to]&(vert?1:2))?510:
-     (cross[to]&(vert?1:2))?(binding?405:upstream&&Y[Math.floor(to/w)]<300?1450:20):0;
+     (cross[to]&(vert?1:2))?(binding?405:upstream&&Y[Math.floor(to/w)]<300?1450:
+       (ethercat||interpanel)&&(cross[to]&(vert?4:8))?175:20):0;
     // An EtherCAT daisy chain can bypass the bottom of a populated
     // comb rather than cut through all its command wires.
     const outside=upstream&&Y[Math.floor(to/w)]>Math.max(a[1],b[1])?len*(ethercat?1.2:9):0;
@@ -614,27 +649,52 @@ function replanGatewayRisers(edges,nodes,panels,boxes,bounds,fixed){
   return true;
  };
  const distance=(x,b)=>x<b.x?b.x-x:x>b.x+b.w?x-b.x-b.w:0;
- const kind=bays.some(v=>v.kind==='cable')?'cable':'bus';
  const within=(x,y)=>x>=bounds.l&&x<=bounds.r&&y>=bounds.t&&y<=bounds.b;
  const anchor=(box,side,f)=>{
   const left=side==='left',right=side==='right',top=side==='top',h=left||right;
   const x=h?(left?box.x:rx(box)):box.x+box.w*f,y=h?box.y+box.h*f:top?box.y:by(box);
   return {p:[x,y],q:[x+(left?-9:right?9:0),y+(h?0:top?-9:9)],side};
  };
+ const direct=new Map();
  for(const [index,e] of possible.entries()){
   const a=nodes.get(e.a),b=nodes.get(e.b),orig=e.aLead,t=e.bLead,[tx,ty]=t.q;
+  if(e.kind==='tcp'&&e.fan?.straight&&e.fanPoints?.length===3){
+   const [,bend]=e.fanPoints;
+   if(isClear(orig.q,bend,boxes)&&isClear(bend,t.q,boxes)&&separated(e.fanPoints))
+    direct.set(e,{aLead:orig,fan:e.fan,fanPoints:e.fanPoints});
+  }
   const previous=e.fan;delete e.fan;delete e.fanPoints;e.needsBay=true;
-  const ordered=bays.filter(v=>v.kind===kind).sort((a,b)=>distance(cx(nodes.get(e.a).bbox),a)-distance(cx(nodes.get(e.a).bbox),b)||a.x-b.x);
+  const serial=edges.filter(r=>r.kind==='rtu'&&!r.open&&(r.a===e.a||r.b===e.a))
+   .map(r=>r.a===e.a?r.aLead:r.bLead).filter(Boolean);
+  // Keep the rise in the same column if possible. A distant cable bay
+  // must not pull a wire across another column's devices and ULP bundle.
+  const rank=bay=>distance(cx(a.bbox),bay)+(bay.panelId===a.panelId?0:80)+
+   ((orig.side==='right'&&rx(bay)<cx(a.bbox)||orig.side==='left'&&bay.x>cx(a.bbox))?(a.sharedIfm?500:200):0);
+  const ordered=bays.slice().sort((u,v)=>rank(u)-rank(v)||u.x-v.x);
   let found=null;
   for(const bay of ordered){
-   const choices=[orig,...[cx(a.bbox)<bay.x?'right':'left','top','bottom'].flatMap(side=>[.22,.42,.62,.82].map(f=>anchor(a.bbox,side,f)))];
+   const sides=serial.length?[orig.side]:[cx(a.bbox)<bay.x?'right':'left','top','bottom'];
+   const choices=[orig,...sides.flatMap(side=>[.22,.42,.62,.82].map(f=>anchor(a.bbox,side,f)))]
+    .filter(s=>serial.every(j=>s.side!==j.side&&Math.abs(s.p[1]-j.p[1])>20));
    for(const s of choices){
     const [sx,sy]=s.q;
     if(!within(sx,sy)||!isClear(s.p,s.q,boxes,a.card?.id??a.id))continue;
     const xs=[];
     for(let x=bay.x+22;x<=bay.x+bay.w-22;x+=10)xs.push(x);
     xs.sort((x,y)=>Math.abs(sx-x)-Math.abs(sx-y));
-    const yIn=uniq([sy,a.bbox.y-12,by(a.bbox)+12,...boxes.flatMap(o=>[o.t-7,o.b+7]).filter(v=>Math.abs(v-sy)<170),...fixedLines.filter(o=>o.y===o.v&&Math.abs(o.y-sy)<130).flatMap(o=>[o.y-5,o.y+5])]);
+    // A turn below the return of a ULP bundle often avoids cutting every
+    // cord in the row. Compare entry levels before taking the shortest one.
+    const near=xs[0],local=fixedLines.filter(o=>Math.min(o.x,o.u)<=Math.max(sx,near)&&Math.max(o.x,o.u)>=Math.min(sx,near));
+    const cost=y=>{
+     let c=Math.abs(y-sy);
+     for(const z of local)if(z.x===z.u?
+      Math.min(z.y,z.v)<=y&&Math.max(z.y,z.v)>=y:
+      Math.min(z.x,z.u)<=sx&&Math.max(z.x,z.u)>=sx&&z.y<=Math.max(y,sy)&&z.y>=Math.min(y,sy))c+=500;
+     return c;
+    };
+    const yIn=uniq([sy,a.bbox.y-12,by(a.bbox)+12,...boxes.flatMap(o=>[o.t-7,o.b+7]).filter(v=>Math.abs(v-sy)<170),
+     ...local.filter(o=>o.y===o.v&&Math.abs(o.y-sy)<205).flatMap(o=>[o.y-8,o.y+8])])
+     .map(y=>({y,c:cost(y)})).sort((a,b)=>a.c-b.c).map(v=>v.y);
     const first=Math.max(ty+12,by(b.bbox)+20),last=Math.min(bay.y-14,sy-10,first+140);
     const landings=[];
     for(let y=first+4*(index%4);y<=last;y+=16)landings.push(y);
@@ -660,6 +720,56 @@ function replanGatewayRisers(edges,nodes,panels,boxes,bounds,fixed){
    if(found)break;
   }
  }
+ // Moving a riser into a side bay can reverse the order of the switch
+ // approaches. Restore a clear original approach only if it resolves that
+ // conflict, keeping the same endpoint and the already routed ULP bundles.
+ const intersects=(p,q)=>p.slice(1).some(([x,y],i)=>{
+  const [u,v]=p[i];
+  return q.slice(1).some(([a,b],j)=>{
+   const [c,d]=q[j];
+   return Math.max(Math.min(x,u),Math.min(a,c))<=Math.min(Math.max(x,u),Math.max(a,c))&&
+    Math.max(Math.min(y,v),Math.min(b,d))<=Math.min(Math.max(y,v),Math.max(b,d));
+  });
+ });
+ for(const [edge,original] of direct){
+  if(!edge.fanPoints)continue;
+  const other=edges.filter(e=>e!==edge&&e.kind==='tcp'&&e.fanPoints);
+  if(other.some(e=>intersects(edge.fanPoints,e.fanPoints))&&
+     !other.some(e=>intersects(original.fanPoints,e.fanPoints)))Object.assign(edge,original);
+ }
+}
+// Moving a TCP drop into a side bay can swap two risers. The switch
+// terminals are graphic anchors, not assigned physical socket numbers.
+// Reorder the whole fan before painting any of its wires or jacks.
+function alignSwitchFan(edges,nodes,boxes){
+ for(const [id,sw] of nodes){
+  if(sw.kind!=='switch'||!valid(sw.bbox))continue;
+  const group=edges.filter(e=>e.b===id&&lan(e)&&e.bLead?.side==='bottom'&&e.fanPoints&&e.fan);
+  if(group.length<2)continue;
+  const rows=group.map(e=>({e,x:e.fan.riser,tx:e.bLead.p[0]})).sort((a,b)=>a.x-b.x);
+  if(!rows.some((c,i)=>i&&rows[i-1].tx>c.tx))continue;
+  const ports=rows.map(r=>r.tx).sort(sort);
+  if(rows.some((r,i)=>r.e.fan.straight&&r.x!==ports[i]))continue;
+  rows.forEach((r,i)=>r.dest=ports[i]);
+  const left=rows.filter(r=>r.x<r.dest),right=rows.filter(r=>r.x>r.dest).reverse();
+  const pitch=Math.min(16,80/Math.max(1,left.length-1,right.length-1));
+  if(pitch<6)continue;
+  const bottom=by(sw.bbox),first=bottom+22;
+  const ready=rows.every(r=>{
+   const {e,x,dest}=r,points=e.fanPoints;
+   if(e.fan.straight)return true;
+   const pre=points.slice(0,-2),y=first+pitch*(x<dest?left:right).indexOf(r);
+   if(pre.length<2||pre.at(-1)[0]!==x||pre.at(-2)[0]!==x||pre.at(-2)[1]<=y||
+      !isClear(pre.at(-2),[x,y],boxes,nodes.get(e.a)?.card?.id??e.a)||!isClear([x,y],[dest,y],boxes)||
+      !isClear([dest,y],[dest,bottom],boxes,sw.id))return false;
+   r.pts=simplify([...pre.slice(0,-1),[x,y],[dest,y],[dest,bottom]]);r.y=y;return true;
+  });
+  if(!ready)continue;
+  for(const {e,pts,y,dest} of rows)if(pts){
+   e.fanPoints=pts;e.fan.landing=dest;e.fan.lane=y;e.fan.straight=e.fan.riser===dest;
+   e.bLead.p[0]=dest;e.bLead.q[0]=dest;
+  }
+ }
 }
 function connect(g,edge,nodes,find){
  const a=nodes.get(edge.a),b=nodes.get(edge.b),u=edge.aLead,v=edge.bLead;
@@ -672,7 +782,7 @@ function connect(g,edge,nodes,find){
  else if(!open&&!edge.needsBay){
   const sameRail=edge.kind==='rtu'&&a.kind==='ifm'&&b.kind==='gateway'&&b.sharedIfm&&Math.abs(cy(a.bbox)-cy(b.bbox))<8&&
    Math.abs(cx(a.bbox)-cx(b.bbox))-a.bbox.w/2-b.bbox.w/2<34;
-  const middle=find(u.q,v.q,sameRail,topDevice(a)||topDevice(b),edge.binding,edge.kind==='ethercat');
+  const middle=find(u.q,v.q,sameRail,topDevice(a)||topDevice(b),edge.binding,edge.kind==='ethercat',edge.kind==='rtu'&&a.panelId!==b.panelId);
   if(middle)paths.push(simplify([u.p,...middle,v.p]));
  }
  const broken=!paths.length;
@@ -710,7 +820,7 @@ function drawJacks(g,edges,nodes,drawing){
   g.rect(x-r-dx*r,y-r-dy*r,r*2,r*2,layer,id);
   if(!gate||!dx||n.bbox.w<28||n.bbox.h<80)continue;
   if(e.kind==='rtu'||lan(e))
-   label(g,n.bbox.x+5,y,n.bbox.w-10,port?'R'+port:mark[e.kind],9,layer,id);
+   label(g,n.bbox.x+5,y,n.bbox.w-10,port?'P'+port:mark[e.kind],9,layer,id);
  }
 }
 function legendLine(g,x,y,layer,dash=false){
@@ -776,7 +886,11 @@ function register(g,drawing,baseX,network){
 function discreteRegister(g,drawing,network){
  const panels=new Map(g.smart.panels.map(p=>[p.id,p]));
  const nodes=new Map(network.nodes.map(n=>[n.id,n]));
- const all=g.smart.paths.filter(p=>p.port==='di'||p.port==='do');
+ const signals=new Map(network.links.map(e=>[e.id,e]));
+ const all=g.smart.paths.filter(p=>p.port==='di'||p.port==='do').flatMap(p=>!p.linkIds?[p]:p.linkIds.map(id=>{
+  const e=signals.get(id);
+  return {...p,linkId:id,contact:e.contact,qty:e.qty,channelFrom:e.channelFrom,channelTo:e.channelTo};
+ }));
  if(!all.length)return;
  const W=716,row=33,head=260,gap=18;
  const capacity=Math.max(1,Math.floor((g.height-head-96)/row)),colCount=Math.ceil(all.length/capacity);
@@ -799,7 +913,7 @@ function discreteRegister(g,drawing,network){
    label(g,x+70,y,W-85,desc,15,ink[port]);
   }
   label(g,x+4,156,W-8,'Обозначения: П = панель, № = модуль после головы станции.',15,'SMART_MUTED');
-  label(g,x+4,184,W-8,'Шлейф: порядок линий слева направо для DI, справа налево для DO.',14,'SMART_MUTED');
+  label(g,x+4,184,W-8,'ВКЛ/ОТКЛ · 2 DO: одна линия на схеме, два отдельных выхода в карте.',14,'SMART_MUTED');
   label(g,x+4,211,W-8,'Назначение каналов DI / DO',14,'SMART_MUTED');
   const fields=[0,84,199,393,496,638,W];
   g.rect(x,head-25,W,30,'SMART_HEADER_FILL');
@@ -852,7 +966,7 @@ export function drawSmartNetwork(g,network,{topY=74,topHeight=128,bottom=g.heigh
   if(!['di','do'].includes(link.kind)||!link.ioCardId||link.open)continue;
   const c=smart.cards.find(c=>c.id===link.ioCardId&&c.kind==='planned'&&c.physical);
   const panel=panels.get(c?.panelId),box=panel?.[link.kind+'Box'];
-  if(!valid(box)||!valid(c?.bbox))continue;
+  if(!valid(box)||!valid(c?.bbox)||panel[link.kind+'Binding']?.direct)continue;
   const id='tie:'+link.kind+':'+c.id,src='bank:'+c.panelId+':'+link.kind,dest='slot:'+c.id;
   const old=ties.get(id);if(old){old.qty+=link.qty||1;continue;}
   nodes.set(src,{id:src,panelId:c.panelId,kind:'ioAlias',bindingSpace:panel[link.kind+'Binding']?.space??Math.min(16,box.w*.22),bbox:box,title:link.kind.toUpperCase(),logical:true,status:'estimate'});
@@ -872,7 +986,20 @@ export function drawSmartNetwork(g,network,{topY=74,topHeight=128,bottom=g.heigh
  const boxes=barriers(g,nodes);
  attach(edges,nodes,boxes,bounds);
  planUlpBundles(edges,nodes,panels,boxes,bounds,smart.paths||[]);
- const reserved=edges.filter(e=>e.bundlePoints).map(e=>({points:e.bundlePoints}));
+ // A remote IFM bank behind a left-hand cord fan approaches from below.
+ // Give it the lower graphic jack, so it cannot cut the short local link.
+ // This exchanges drawing anchors only, never the assigned P1/P2 numbers.
+ const leftCords=new Set(edges.filter(e=>e.bundle?.side==='left').map(e=>e.b));
+ for(const remote of edges)if(remote.kind==='rtu'&&remote.crossPanel&&leftCords.has(remote.a)&&
+    remote.bLead?.side==='left'&&nodes.get(remote.b)?.sharedIfm){
+  const local=edges.find(e=>e.kind==='rtu'&&e.b===remote.b&&!e.crossPanel&&e.bLead?.side==='left'&&
+   e.aLead?.side==='right'&&Math.abs(e.bLead.p[0]-e.aLead.p[0])<34);
+  if(local&&local.bLead.p[1]>remote.bLead.p[1]){
+   [local.bLead,remote.bLead]=[remote.bLead,local.bLead];
+   local.aLead.p[1]=local.aLead.q[1]=local.bLead.p[1];
+  }
+ }
+ const reserved=edges.filter(e=>e.bundlePoints).map(e=>({points:e.bundlePoints,port:'ulp',bundle:e.bundle}));
  const fixed=[...(smart.paths||[]),...reserved];
  planEthernetFan(edges,nodes,panels,boxes,bounds,fixed);
  for(const e of edges)if(e.fanPoints)fixed.push({points:e.fanPoints});
@@ -890,10 +1017,13 @@ export function drawSmartNetwork(g,network,{topY=74,topHeight=128,bottom=g.heigh
   if(p.routingFailed)drawing.warnings.push(p.fromLabel+' / '+p.toLabel+': нет свободного коридора для линии');
  };
  const ordered=edges.sort((a,b)=>priority(a)-priority(b));
- for(const edge of ordered)if(!physicalUplink(edge))record(edge);
+ const later=new Set(ordered.filter(e=>physicalUplink(e)||lan(e)&&e.fanPoints&&nodes.get(e.b)?.kind==='switch'));
+ for(const edge of ordered)if(!later.has(edge))record(edge);
  const readyPaths=[...drawing.paths,...drawing.mountPaths].flatMap(p=>p.segments.map(points=>({points})));
- replanGatewayRisers(ordered,nodes,panels,[...boxes,...contactBoxes],bounds,[...(smart.paths||[]),...readyPaths]);
- for(const edge of ordered)if(physicalUplink(edge))record(edge);
+ const feeders=[...later].filter(e=>!physicalUplink(e)).map(e=>({points:e.fanPoints}));
+ replanGatewayRisers(ordered,nodes,panels,[...boxes,...contactBoxes],bounds,[...(smart.paths||[]),...readyPaths,...feeders]);
+ alignSwitchFan([...later],nodes,boxes);
+ for(const edge of later)record(edge);
  drawing.nodes=[...nodes.values()].filter(n=>!n.offView).map(n=>({id:n.id,kind:n.kind,label:n.title,
   cardId:n.card?.id??null,panelId:n.panelId,bbox:n.bbox?{...n.bbox}:null,logical:n.logical,status:n.status}));
  drawJacks(g,edges,nodes,drawing);

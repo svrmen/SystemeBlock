@@ -1,5 +1,5 @@
 import {selectIO200,s9SignalRef,viaRelay} from './smart-io-selection.mjs';
-import {allocateColumnPorts,PORT_LIMIT,IFM_GROUP_LIMIT,CABLE_LIMIT_M} from './smart-column-ports.mjs';
+import {allocateColumnPorts,PORT_LIMIT,WORKING_LIMIT,IFM_GROUP_LIMIT,CABLE_LIMIT_M} from './smart-column-ports.mjs';
 // Read-only engineering preview. Never mutates the project or creates a BOM line.
 // Inputs: signalSchedule(...).panels and .extras. Count physical RTU links, not TI/TS/TU.
 // Accepted explicit binding: d.smartGatewayId, row.gatewayId or extra.gatewayId -> gateway extra.id.
@@ -122,22 +122,24 @@ function finish(plan,assumptions,panelWidth){
  if(plan.rtu&&plan.id)plan.warnings.push('Порты, адреса и допустимая нагрузка RS-485 не подтверждены.');
  if(discrete&&plan.id&&!plan.ioSelection)plan.warnings.push('DI/DO: требуется назначить каналы ввода/вывода.');
 }
-export function planSmartPanels(panels=[],extras=[],{reservePct=20,nodesPerPort=10,smartRtuMode='legacy',smartIoSelection=false,panelWidths={}}={}){
+export function planSmartPanels(panels=[],extras=[],{reservePct=20,nodesPerPort=10,smartRtuMode='legacy',smartIoSelection=false,smartGatewayCrossSection=false,smartShareOverflow=true,panelWidths={}}={}){
  if(!['legacy','column'].includes(smartRtuMode))throw RangeError('Неизвестный режим портов RS-485.');
  if(smartRtuMode==='column')nodesPerPort=PORT_LIMIT;
  if(!Number.isSafeInteger(reservePct)||reservePct<0||reservePct>100)
   throw RangeError('Проектный запас должен составлять от 0 до 100%.');
  if(!Number.isSafeInteger(nodesPerPort)||nodesPerPort<1||nodesPerPort>999)
   throw RangeError('Проверьте проектное число узлов на порт.');
- const usablePerPort=Math.floor(100*nodesPerPort/(100+reservePct));
+ const usablePerPort=Math.min(smartRtuMode==='column'?WORKING_LIMIT:Infinity,Math.floor(100*nodesPerPort/(100+reservePct)));
  if(!usablePerPort)throw RangeError('При заданном запасе на сегменте не помещается ни одного узла.');
  const assumptions={reservePct,nodesPerPort,usablePerPort,portsPerGateway:2,capacityConfirmed:false,
   label:'Проектный запас '+reservePct+'% сверх нагрузки; '+nodesPerPort+
     ' узлов на порт (рабочих: '+usablePerPort+') — проектная оценка, не паспортный предел. Оценочные модули и шлюзы не добавляются в заказ.'};
  if(smartRtuMode==='column')Object.assign(assumptions,{smartRtuMode,portLimitConfirmed:true,
-  maxAdjacentIfm:IFM_GROUP_LIMIT,lengthLimitM:CABLE_LIMIT_M,
-  label:'1 колонна — 1 порт. SystemeGate 100: P1 и P2, по '+PORT_LIMIT+' ведомых (РЭ A01, с. 18, 49). Запас '+
-   reservePct+'% сверх нагрузки: до '+usablePerPort+' рабочих узлов на порт. Питание и трассы проверить; предложения не включены в заказ.'});
+  maxAdjacentIfm:IFM_GROUP_LIMIT,lengthLimitM:CABLE_LIMIT_M,smartGatewayCrossSection:smartGatewayCrossSection===true,
+  smartShareOverflow:smartShareOverflow===true,
+  label:'SystemeGate 100 · до '+usablePerPort+' рабочих узлов на каждый из портов P1 и P2. '+
+   (smartShareOverflow?'Для групп IFM соседних колонн одной секции возможна общая линия. ':'Колонны разделены. ')+'Запас '+
+   reservePct+'% проверяется по каждому сегменту отдельно. Проверьте питание, адреса и трассы.'});
  if(smartIoSelection)assumptions.smartIoSelection=true;
  const ids=counts(panels.map(c=>idOf(c.id)));
  const occurrences=counts(panels.flatMap(c=>(c.devices??[]).map(a=>idOf(a.d?.id))));

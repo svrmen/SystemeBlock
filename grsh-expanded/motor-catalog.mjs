@@ -11,7 +11,11 @@ const ratings=[[120,55,200,0],[160,75,200,0],[185,90,275,0],[225,110,275,0],[265
 const smallContactor=product('MC1D95M7',95,45,[70,121,137.5],
  'Контактор SystemePact MC1D, 3P, AC-3 95 А, 45 кВт при 400 В, катушка 220 В AC, 1НО+1НЗ',
  {kind:'contactor',block:null,coil:'220 В AC',suffix:'M7',drawEnvelope:true});
-export const motorContactors=Object.freeze([smallContactor,...Object.entries(coils).flatMap(([suffix,coil])=>
+// SystemePact MC1D 989610.pdf p.7, a × b × c1. The 3M arrangement is a project example.
+const compactContactors=[40,50,65].map(a=>product('MC1D'+a+'M7',a,null,[63,112.5,132],
+ 'Контактор SystemePact MC1D, 3P, AC-3 '+a+' А, катушка 220 В AC, 1НО+1НЗ',
+ {kind:'contactor',block:null,coil:'220 В AC',suffix:'M7',drawEnvelope:true,compactPlate:true}));
+export const motorContactors=Object.freeze([smallContactor,...compactContactors,...Object.entries(coils).flatMap(([suffix,coil])=>
  ratings.filter(r=>r[0]<=225||suffix.endsWith('E')).map(([a,kw,ac1,i])=>{
   const [block,dims]=kmFrames[i];
   return product('MC1G'+a+suffix,a,kw,dims,

@@ -4,11 +4,11 @@ import {isDirectMotorFeed,motorPlate} from './motor-chain.mjs';
 import {avrAssemblyPlan,buildCabinetView,buildGeometry,clone,columnLabel,columnWidth,mainBus,placements} from './core.mjs';
 import {frameParts,mainFrameX} from './cabinet-routing.mjs';
 import {drawMeter} from './smart-pm-drawing.mjs';
-import {cabinetProjection} from './layout-drawing.mjs';
+import {cabinetProjection,drawInlineKM} from './layout-drawing.mjs';
 import {avrControllerName,drawing} from './drawing.mjs';
 import {moduleRule} from './catalog.mjs';
 import {DIN_WIDTH,isModular,modularSpan} from './modular.mjs';
-import {sharedIncomerLayout} from './layout-rules.mjs';
+import {sharedIncomerLayout,ifmOffset,ifmLayout} from './layout-rules.mjs';
 import {ccbGroupPose,ccbIncomerDoorColumns} from './ccb-inputs.mjs';
 import {IFM_FRONT,SMART_IFM_BLOCK} from './smart-mounting.mjs';
 
@@ -390,10 +390,16 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
    else if(!horizontal&&smallCcb.has(d.frame))addBlock(g,'MP_SPC250_V',start+50,board?top+board.y:cy-125);
    const spacing=poses[0].size[0];
    for(const [i,p] of poses.entries()){
-    const [x,labelY,size,centered]=ccbAssembly(g,p,start,center+(i-(poses.length-1)/2)*spacing,cy,!custom);
+    const inline=p.d.motorChain?.inline;
+    if(inline){
+     addBlock(g,'MP_Mf_3M',center-300,cy-75);
+     g.rect(center+32.5,cy-75,35,150,'DIN_RAIL',d.id);
+     drawInlineKM(g,d,center+50,cy);
+    }
+    const [x,labelY,size,centered]=ccbAssembly(g,p,start,inline?center-150:center+(i-(poses.length-1)/2)*spacing,cy,!custom&&!inline);
     labels.push([x,labelY,p.d.name,size,'APPARATUS_MARK',p.d.id,centered]);
    }
-   if(horizontal&&!cutaway){
+   if(horizontal&&!cutaway&&!d.motorChain?.inline){
     const door=`Door Cut-out _SPC${smallCcb.has(d.frame)?250:630}_${d.poles}P_ W700_${ccbHorizontalModules(d)}M_H`;
     doors.push(()=>addBlock(g,door,start,y));
    }else if(!cutaway&&!openQf&&outgoing&&height===400&&poses.every(({d})=>
@@ -573,7 +579,22 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
   // Placement offsets are measured above the plinth. The motor plate and
   // the 3D breaker both use this datum; do not lower their native QF by 100.
   const integratedMotor=installed.some(({d,motorBoard})=>motorBoard||isDirectMotorFeed(project,d,c));
-  const rows=nativeRows(installed,bottom-(c.sharedIncomers||individual||integratedMotor?model.plinthHeight:0));
+  const frameDatum=c.sharedIncomers||individual||integratedMotor||
+   (showAutomationInternal&&project.settings.smartPanel&&project.settings.form==='2b'&&c.role==='feeder');
+  let rows=nativeRows(installed,bottom-(frameDatum?model.plinthHeight:0));
+  // Preserve accepted native offsets unless a plate would cross an IFM
+  // rail. In a tight 2b stack use the frame datum for the entire stack.
+  if(!frameDatum&&project.settings.smartPanel&&project.settings.form==='2b'&&c.role==='feeder'){
+   const overlapsRail=stack=>model.communications.rows.some(r=>{
+    if(r.c.id!==c.id)return false;
+    const start=bottom-2000+r.slot*50,end=start+ifmLayout.rowModules*50;
+    return stack.some(a=>a.top<end&&a.top+a.height>start);
+   });
+   if(overlapsRail(rows)){
+    const aligned=nativeRows(installed,bottom-model.plinthHeight);
+    if(!overlapsRail(aligned))rows=aligned;
+   }
+  }
   // Vertical W700 8M rows use the mounting datum, not the bottom of the plinth.
   // Shift only a closed row, including its labels and its complete door.
   if(!showAutomationInternal&&project.settings.form==='4b'&&c.role==='feeder'&&c.width===700&&
@@ -608,7 +629,7 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
    const x=left+mainFrameX(c)+(c.width-600)/2,y=bottom-2000+slot*50;
    addBlock(g,'MP_Mf_3M',x,y,{layer:'NKU_AVR_INTERNAL'});
    dinRail(g,x+84,y+75);
-   devices.forEach((d,i)=>addBlock(g,SMART_IFM_BLOCK,x+84+i*18,y+75+(IFM_FRONT.maxY+IFM_FRONT.minY)/2,{layer:'SMART_IFM_BLOCK'}));
+   devices.forEach((d,i)=>addBlock(g,SMART_IFM_BLOCK,x+84+ifmOffset(i),y+75+(IFM_FRONT.maxY+IFM_FRONT.minY)/2,{layer:'SMART_IFM_BLOCK'}));
    g.text(x+84,y+18,`IFM · ${devices.map(d=>d.name).join(', ')}`,15,'NKU_AVR_INTERNAL');
   }
  }

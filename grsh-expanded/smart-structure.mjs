@@ -1,6 +1,6 @@
 import {cadPath} from './smart-cad-paths.mjs';
 import {drawing} from './drawing.mjs';
-import {assignmentText} from './smart-discrete.mjs';
+import {assignmentText,motorCommandGroups} from './smart-discrete.mjs';
 import {confirmedMeterLink,drawMeter,meterNote} from './smart-pm-drawing.mjs';
 import {drawHardware} from './smart-hardware-art.mjs';
 
@@ -72,6 +72,14 @@ function anchors(paths,boxes){
    if(left)cordLeft.add(b.node.id);else cordLeft.delete(a.node.id);
    p.u={x:round(a.x+a.w*fraction),y:a.y};p.v={x:round(b.x+b.w*fraction),y:b.y+b.h};continue;
   }
+  // Keep the straight ULP drops intact. Commands from a station beyond
+  // another IFM descend in the clear lane under that station and return
+  // underneath the breakers, with independent graphic anchors for ON/OFF.
+  if(e.kind==='do'&&a.node.kind==='io'&&b?.node.kind==='device'&&a.node.panelId===b.node.panelId&&
+     a.y<b.y&&boxes.some(z=>z.y===a.y&&z.node.kind==='ifm'&&between(xc(a),xc(z),xc(b)))&&
+     !boxes.some(z=>z.y===b.y&&z.x<xc(a)+a.w/2&&z.x+z.w>xc(a)-a.w/2)){
+   p.under=true;reserve(p,'u',a,b,'bottom');reserve(p,'v',b,a,'bottom');continue;
+  }
   if(b&&a.y===b.y){
    const goRight=a.x<b.x;
    const u={x:a.x+(goRight?a.w:0),y:a.y+a.h/2},v={x:b.x+(goRight?0:b.w),y:u.y};
@@ -90,7 +98,12 @@ function anchors(paths,boxes){
   const hasCord=b.node.kind==='device'&&side==='top'||b.node.kind==='ifm'&&side==='bottom';
   const w=hasCord?b.w*.76:b.w,mid=b.x+w/2+(hasCord&&cordLeft.has(b.node.id)?b.w-w:0);
   const pitch=Math.min(b.node.kind==='switch'?68:46,(w-32)/Math.max(1,list.length-1));
-  list.sort((a,b)=>a.there-b.there||a.path.order-b.path.order);
+  list.sort((a,b)=>{
+   if(a.path.under&&b.path.under&&a.key==='u'&&b.key==='u'&&
+      Math.sign(a.there-xc(a.here))===Math.sign(b.there-xc(b.here)))
+    return b.there-a.there||b.path.order-a.path.order;
+   return a.there-b.there||a.path.order-b.path.order;
+  });
   for(const [i,{path,key}] of list.entries()){
    path[key]={x:round(mid+(i-(list.length-1)/2)*pitch),y};
    path[key+'Side']=side;
@@ -118,16 +131,41 @@ export function smartStructureDrawing(network=null){
   else stray.push(node);
  }
  const bands=[];
+ const panelOrder=new Map(panels.map((p,i)=>[p.id,i]));
+ const reverseGroups=new Set(),joinSide=new Map();
+ // Draw a shared segment in its actual serial order, from the adjacent
+ // panel towards the gateway. Keep each IFM and its own breaker aligned.
+ for(const s of n.segments??[])if(s.sources?.length===2){
+  const [first,last]=s.ifmGroups;
+  if(!first||!last)continue;
+  const rtl=panelOrder.get(first.panelId)>panelOrder.get(last.panelId);
+  joinSide.set(first.panelId,rtl?'left':'right');joinSide.set(last.panelId,rtl?'right':'left');
+  if(rtl)for(const node of s.nodeIds)reverseGroups.add(node);
+ }
  let edge=LEFT;
  for(const p of [...panels,...(stray.length?[{id:'__unassigned',name:'Без панели'}]:[])]){
   const rs=grouped.get(p.id)??[[],[],stray];
   const localIfm=new Map(rs[1].filter(n=>n.kind==='ifm').map(n=>[n.id,n]));
   const matched=new Map(rs[2].flatMap(d=>localIfm.has(uplinks.get(d.id)?.to)?[[d.id,localIfm.get(uplinks.get(d.id).to)]]:[]));
-  const sources=[...rs[2].filter(d=>matched.has(d.id)),...rs[2].filter(d=>!matched.has(d.id))];
+  const linked=rs[2].filter(d=>matched.has(d.id)).sort((a,b)=>
+   (matched.get(a.id).railSlot-matched.get(b.id).railSlot)||(matched.get(a.id).railIndex-matched.get(b.id).railIndex));
+  for(let i=0;i<linked.length;){
+   if(!reverseGroups.has(matched.get(linked[i].id).id)){i++;continue;}
+   let j=i+1;
+   while(j<linked.length&&reverseGroups.has(matched.get(linked[j].id).id))j++;
+   linked.splice(i,j-i,...linked.slice(i,j).reverse());i=j;
+  }
+  const standalone=rs[2].filter(d=>!matched.has(d.id));
+  // Place the I/O block and its dry contacts on the side nearest the
+  // controlled CCBs. Keep each IFM directly over its own breaker.
+  const ioWeight=linked.map(d=>(byNode.get(d.id)??[]).filter(e=>!e.open&&['di','do'].includes(e.kind)).length);
+  const leftIo=rs[1].some(v=>v.kind==='io')&&(joinSide.has(p.id)?joinSide.get(p.id)==='right':
+   ioWeight.reduce((s,n,i)=>s+n*(linked.length-1-2*i),0)>0);
+  const sources=leftIo?[...standalone,...linked]:[...linked,...standalone];
   const matchedIds=new Set([...matched.values()].map(n=>n.id));
-  const paired=Array.from(matched.values()),others=rs[1].filter(n=>!matchedIds.has(n.id));
+  const paired=linked.map(d=>matched.get(d.id)),others=rs[1].filter(n=>!matchedIds.has(n.id));
   const grid=Math.max(2,sources.length,paired.length+others.length),w=Math.max(grid,rs[0].length)*STEP+50;
-  bands.push({p,rows:rs,x:edge,w,sources,interfaces:[...paired,...others],grid});
+  bands.push({p,rows:rs,x:edge,w,sources,interfaces:leftIo?[...others,...paired]:[...paired,...others],grid,leftIo,paired:paired.length});
   edge+=w+20;
  }
  const upperWidth=264*(Math.max(1,upper[0].length,upper[2].length)+2*Math.ceil(upper[1].length/2));
@@ -167,13 +205,15 @@ export function smartStructureDrawing(network=null){
   for(const [i,node] of a.rows[0].entries())place(node,mid+(i-(a.rows[0].length-1)/2)*STEP-CW/2,row[0]);
   // One common horizontal grid: local CCB and its own IFM share the same X.
   const at=i=>mid+(i-(a.grid-1)/2)*STEP-CW/2;
-  for(const [i,node] of a.sources.entries())place(node,at(i),row[2]);
+  const shift=a.leftIo?a.grid-a.sources.length:0;
+  for(const [i,node] of a.sources.entries())place(node,at(i+shift),row[2]);
   let last=-1;
   for(const [i,node] of a.interfaces.entries()){
    let k=Math.max(i,last+1);
+   if(a.leftIo&&i>=a.interfaces.length-a.paired)k=a.grid-a.interfaces.length+i;
    if(node.kind==='io'&&a.grid>a.interfaces.length){
     const peers=(byNode.get(node.id)??[]).filter(e=>e.kind==='di'||e.kind==='do')
-     .map(e=>a.sources.findIndex(s=>s.id===(e.from===node.id?e.to:e.from))).filter(j=>j>=0).sort((a,b)=>a-b);
+     .map(e=>a.sources.findIndex(s=>s.id===(e.from===node.id?e.to:e.from))).filter(j=>j>=0).map(j=>j+shift).sort((a,b)=>a-b);
     if(peers.length)k=clamp(peers[Math.floor(peers.length/2)],k,a.grid-a.interfaces.length+i);
    }
    place(node,at(k),row[1]);last=k;
@@ -204,7 +244,9 @@ export function smartStructureDrawing(network=null){
  for(const [i,label] of levelLabels.entries())text(20,row[i]+CH/2,135,label,16,'SMART_TEXT',false);
  if(!positions.size)text((W+LEFT)/2,682,W-LEFT-80,'Нет назначенных связей. Настройте сигналы для аппаратов.',23,'SMART_MUTED');
  const boxes=[...positions.values()];
- const paths=links.map((e,order)=>({e,order,a:positions.get(e.from),b:positions.get(e.to)})).filter(p=>p.a&&(p.b||p.e.open));
+ const commands=motorCommandGroups(links);
+ const paths=links.map(e=>commands.has(e.id)?commands.get(e.id):e).filter(Boolean)
+  .map((e,order)=>({e,order,a:positions.get(e.from),b:positions.get(e.to)})).filter(p=>p.a&&(p.b||p.e.open));
  anchors(paths,boxes);
  // Place the header between vertical drops instead of sending every gateway
  // to the nearest cabinet seam. Keep a protected rectangle around both lines.
@@ -243,6 +285,7 @@ export function smartStructureDrawing(network=null){
    const sign=p.uSide==='bottom'?1:-1,y=u.y+sign*(a.y===row[0]?24:31);
    keep(p,[u,{x:u.x,y},{x:u.x+19,y}]);continue;
   }
+  if(p.under){queue('under',p);continue;}
   if((p.direct||u.x===v.x&&u.y!==v.y)&&clear([u,v])){keep(p,[u,v]);continue;}
   if(e.kind==='ulp'&&a.y===row[2]&&b.y===row[1]){queue('cord',p);continue;}
   if(a.y===b.y){queue((p.uSide==='bottom'?'below':'above')+a.y,p);continue;}
@@ -275,6 +318,11 @@ export function smartStructureDrawing(network=null){
  spread('scada',185,199,7);
  spread('serial',640,682,8);
  spread('signal',797,890,7);
+ for(const group of bundles(queues.get('under')??[])){
+  group.sort((a,b)=>(a.r-a.l)-(b.r-b.l));
+  const step=Math.min(8,26/Math.max(1,group.length-1));
+  for(const [i,{path:p}] of group.entries())keep(p,elbow(p.u,p.v,round(row[2]+CH+13+i*step)));
+ }
  for(const y of new Set(boxes.map(b=>b.y))){
   spread('above'+y,y-31,y-13,6);
   spread('below'+y,y+CH+10,y+CH+20,5);
@@ -353,6 +401,7 @@ export function smartStructureDrawing(network=null){
   }
   if(e.open){const end=points.at(-1);g.circle(end.x,end.y,4,'SMART_WARN',e.id);text(end.x+9,end.y,20,'?',15,'SMART_WARN',false);}
   edges.push({id:e.id,from:e.from,to:e.to,layer,points,open:Boolean(e.open),kind:e.kind,status,
+   ...(e.linkIds?{linkIds:e.linkIds,qty:e.qty}:{}),
    ...(e.meterId?{meterId:e.meterId,readOnly:true,commandsEnabled:false}:{}),
    port:e.port??null,segmentId:e.segmentId??null,avrRequest:!!e.avrRequest,
    ...(['di','do'].includes(e.kind)?{automated:!!e.automated,projectedOnly:!!e.projectedOnly,contact:e.contact,contactRef:e.contactRef??null,assignment:assignmentText(e,n),

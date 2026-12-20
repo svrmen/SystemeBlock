@@ -1,3 +1,4 @@
+import {DIN_WIDTH} from './modular.mjs';
 // Construction profiles for shared-frame arrangements.
 // The routing, applicability, and engineering checks are documented in docs/layout-rules.md.
 export const mountingModules=32;
@@ -34,4 +35,14 @@ export const assembledIncomerBays=(layout,service)=>({
 });
 export const horizontalIntegratedIncomer=(p,c)=>Boolean(c.integratedIncomer&&
  p.devices.some(d=>d.id===c.integratedIncomer&&d.orientation==='horizontal'));
-export const ifmLayout=Object.freeze({width:18,height:96,depth:72,rowModules:3,rowCapacity:12});
+// Independent jumper groups may share the same communication rail. The gap
+// is a layout allowance, not a manufacturer's isolation requirement.
+export const ifmLayout=Object.freeze({width:18,height:96,depth:72,rowModules:3,groupCapacity:12,groupGap:8});
+export const ifmGroup=index=>Math.floor(index/ifmLayout.groupCapacity);
+export const ifmOffset=index=>index*ifmLayout.width+ifmGroup(index)*ifmLayout.groupGap;
+export function ifmRailCapacity(reservePct=0){
+ let count=0;
+ const usable=DIN_WIDTH*100/(100+Math.max(0,reservePct));
+ while(ifmOffset(count)+ifmLayout.width<=usable)count++;
+ return count;
+}

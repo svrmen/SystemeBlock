@@ -27,15 +27,22 @@ export function smartSettingsHTML(p,m){
  const allowed=Array.isArray(controllers)?controllers.filter(k=>typeof k.id==='string'&&(k.qty??1)===1):[];
  const cabinet=id=>m.panels.find(c=>c.id===id)?.name??id;
  const plan=assign?.rows??[],messages=assign?.warnings??[];
- const rows=plan.map(r=>'<tr><td>'+E(r.sourcePanelName||cabinet(r.sourcePanelId))+'</td><td>'+E(r.rtu??0)+(r.feeder&&r.rtu>24?'<small>Более 24 рабочих узлов</small>':'')+(r.groupSizes?.length?'<small>Группы IFM: '+E(r.groupSizes.join(' + '))+'</small>':'')+'</td><td>'+E(r.required??'—')+'</td><td>'+E(r.gatewayLabel??'—')+(r.gatewayPanelId?'<small>'+E(cabinet(r.gatewayPanelId))+'</small>':'')+'</td><td>'+E(portFormat(r.port))+'</td><td>'+E(state(r))+(r.reason?'<small>'+E(reasons[r.reason]??r.reason)+'</small>':'')+'</td></tr>').join('');
+ const remote=params.smartRemoteIfm??!columnMode;
+ const routingOptions='<div class="ss-controls"><label><input type="checkbox" data-smart-remote-ifm '+(remote?'checked':'')+'> Разрешить вынос IFM в другую колонну той же секции при нехватке места</label>'+
+  (columnMode?'<label><input type="checkbox" data-smart-share-overflow '+(params.smartShareOverflow===false?'':'checked')+'> Объединять группы IFM соседних колонн одной секции для экономии шлюза</label>'+
+   '<label><input type="checkbox" data-smart-cross-section '+(params.smartGatewayCrossSection?'checked':'')+'> Разрешить один шлюз для разных секций при автоподборе</label>':'')+'</div>';
+ const sourceCell=r=>r.sources?r.sources.map(s=>E(s.name)+' ('+s.rtu+')').join(' + ')+
+  '<small>Общая линия RS-485</small>':E(r.sourcePanelName||cabinet(r.sourcePanelId))+
+  (r.partCount>1?'<small>Сегмент '+(r.partIndex+1)+' из '+r.partCount+'</small>':'');
+ const rows=plan.map(r=>'<tr><td>'+sourceCell(r)+'</td><td>'+E(r.rtu??0)+' / '+r.workingLimit+(r.groupSizes?.length?'<small>Группы IFM: '+E(r.groupSizes.join(' + '))+'</small>':'')+'</td><td>'+E(r.required??'—')+'</td><td>'+E(r.gatewayLabel??'—')+(r.gatewayPanelId?'<small>'+E(cabinet(r.gatewayPanelId))+'</small>':'')+'</td><td>'+E(portFormat(r.port))+'</td><td>'+E(state(r))+(r.reason?'<small>'+E(reasons[r.reason]??r.reason)+'</small>':'')+'</td></tr>').join('');
  const mapping=columnMode?(rows?'<div class="smart-scroll"><table class="table"><thead><tr><th>Панель / источник RTU</th><th>Узлы RTU</th><th>С запасом</th><th>Шлюз / место</th><th>Порт</th><th>Статус</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<p class="ss-note">Нет назначенных RTU на отходящих колоннах. Разместите аппараты и включите связь через IFM.</p>'):'<p class="ss-note">Сохранён прежний расчёт. Новый режим можно включить здесь; реальные назначения шлюзов автоматически не удаляются.</p>';
  const c=avr.controller;
  const status=avr.enabled?('<p><b>Контроллер:</b> '+E(c?.label||'Не выбран')+(c?.port?' · '+E(c.port.toUpperCase()):'')+(c?.panelId?' · '+E(cabinet(c.panelId)):'')+' · '+E(statusLabel[c?.status]??c?.status??'выбрать')+'</p>'+
   textList('Состояния АВР',avr.statuses)+textList('Измерения аппаратов',avr.measurements)+textList('Внешние запросы',avr.requests)+textList('Условия для выдачи команд',avr.conditions)):'<p class="ss-note">Когда АВР включён, контроллер и его сигналы появляются отдельно от телеметрии автоматов.</p>';
  return '<div class="smart-settings"><section><h2>Сигналы аппаратов</h2><div class="ss-controls">'+(automatic?'<strong>Максимум доступных сигналов включён автоматически.</strong>':'<label><input type="checkbox" data-smart-max-signals '+(max?'checked':'')+'> Максимум доступных сигналов по каталогу</label>')+'</div>'+
   (max?'<p class="ss-note">Модульные аппараты: '+contactCount+' DI от ДК/СК'+(unknown?' · без подтверждённых аксессуаров: '+unknown:'')+'. </p>':'<p class="ss-note">Для сохранённого проекта можно включить профиль здесь. Контакты будут учтены в DIN-габаритах, спецификации и расчёте входов.</p>')+
-  '</section><section><h2>Порты RS-485</h2><p>Одна отходящая колонна = отдельный сегмент. У Gate 100 два независимых порта. Предел устройства – 32 узла на порт; цель для проекта – до 24 рабочих узлов. Один ряд боковых перемычек IFM – не более 12 модулей.</p><div class="ss-controls"><label>Распределение <select data-smart-rtu-mode>'+select('column','Колонна → отдельный порт',columnMode?'column':'legacy')+select('legacy','Прежний расчёт',columnMode?'column':'legacy')+'</select></label><label>Запас узлов, % <input id="smartReserve" type="number" min="0" max="100" step="1" value="'+E(params.smartReservePct??20)+'"></label></div>'+
-  (columnMode&&Number.isInteger(assign?.feederGatewayCount??assign?.gatewayCount)?'<p><b>Шлюзов на отходящие линии: '+(assign.feederGatewayCount??assign.gatewayCount)+'</b>'+(assign.feederGatewayCount<assign.feederGatewayMin?' · минимум по числу колонн '+assign.feederGatewayMin+', часть портов не назначена':'')+'</p>':'')+mapping+
+  '</section><section><h2>Порты RS-485</h2><p>В режиме по колоннам P1 и P2 обслуживают до 12 рабочих устройств каждый. Если в колонне больше 12 IFM, вторую группу можно объединить с соседней колонной той же секции. Запас проверяется по общей нагрузке каждого порта. Ручные назначения сохраняются.</p><div class="ss-controls"><label>Распределение <select data-smart-rtu-mode>'+select('column','По колоннам · до 12 на порт',columnMode?'column':'legacy')+select('legacy','Прежний расчёт',columnMode?'column':'legacy')+'</select></label><label>Запас узлов, % <input id="smartReserve" type="number" min="0" max="100" step="1" value="'+E(params.smartReservePct??20)+'"></label></div>'+routingOptions+
+  (columnMode&&Number.isInteger(assign?.feederGatewayCount??assign?.gatewayCount)?'<p><b>Шлюзов на отходящие линии: '+(assign.feederGatewayCount??assign.gatewayCount)+'</b>'+(assign.feederGatewayCount<assign.feederGatewayMin?' · минимум по числу сегментов '+assign.feederGatewayMin+', часть портов не назначена':'')+'</p>':'')+mapping+
   (messages.length?'<div class="ss-warnings">'+list(messages)+'</div>':'')+'</section><section><h2>АВР и АСУ</h2><div class="ss-controls">'+
   '<label><input type="checkbox" data-smart-avr '+(params.avr?'checked ':'')+(params.scheme==='one'?'disabled':'')+'> Локальный АВР</label>'+
   '<label>Контроллер АВР<select data-smart-avr-controller'+(!params.avr?' disabled':'')+'>'+select('auto','Автоматически',selected)+
@@ -50,6 +57,12 @@ export function editSmartSettings(el,project){
  if(el.hasAttribute('data-smart-max-signals')){
   if(el.checked){project.settings.smartSignalProfile='max';applySmartMeasurements(project);}
   else delete project.settings.smartSignalProfile;
+ }else if(el.hasAttribute('data-smart-remote-ifm')){
+  project.settings.smartRemoteIfm=Boolean(el.checked);
+ }else if(el.hasAttribute('data-smart-share-overflow')){
+  project.settings.smartShareOverflow=Boolean(el.checked);
+ }else if(el.hasAttribute('data-smart-cross-section')){
+  project.settings.smartGatewayCrossSection=Boolean(el.checked);
  }else if(el.hasAttribute('data-smart-rtu-mode')){
   if(!['column','legacy'].includes(el.value))throw Error('Выберите режим распределения портов.');
   project.settings.smartRtuMode=el.value;
@@ -63,4 +76,4 @@ export function editSmartSettings(el,project){
   project.settings.smartAvrRemote=Boolean(el.checked);
  }
 }
-export const isSmartSettingsField=el=>el.matches('[data-smart-max-signals],[data-smart-rtu-mode],[data-smart-avr],[data-smart-avr-controller],[data-smart-avr-remote]');
+export const isSmartSettingsField=el=>el.matches('[data-smart-max-signals],[data-smart-remote-ifm],[data-smart-share-overflow],[data-smart-cross-section],[data-smart-rtu-mode],[data-smart-avr],[data-smart-avr-controller],[data-smart-avr-remote]');

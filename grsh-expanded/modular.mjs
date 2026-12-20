@@ -80,8 +80,9 @@ export function modularDevice(row) {
  };
 }
 
-export const DIN_ROW_HEIGHT=7;
 export const DIN_PLATE_HEIGHT=150;
+export const DIN_MARGIN_MODULES=1;
+export const DIN_ROW_HEIGHT=DIN_PLATE_HEIGHT/50+2*DIN_MARGIN_MODULES;
 export const DIN_PLATE_WIDTH=600;
 export const DIN_WIDTH=432;
 export const DIN_RAIL_DEPTH=7.5;

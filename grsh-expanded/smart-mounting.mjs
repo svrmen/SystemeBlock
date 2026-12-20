@@ -1,8 +1,8 @@
 import {ioEnvelope,io200Clearance} from './smart-io-selection.mjs';
 // Smart automation mounting envelope: physical proposal, no wiring/clearance approval.
 import {mainFrameX} from './cabinet-routing.mjs';
-import {ifmLayout,mountingModules} from './layout-rules.mjs';
-import {DIN_WIDTH,DIN_RAIL_HEIGHT,DIN_PLATE_HEIGHT} from './modular.mjs';
+import {ifmLayout,ifmRailCapacity,mountingModules} from './layout-rules.mjs';
+import {DIN_WIDTH,DIN_RAIL_HEIGHT,DIN_PLATE_HEIGHT,DIN_ROW_HEIGHT} from './modular.mjs';
 import {networkHostLoads} from './smart-network.mjs';
 export const SMART_IFM_BLOCK='SPC-CM-01-06_IFM Modbus';
 export const IFM_FRONT=Object.freeze({width:17.994835007039,minY:-42.5,maxY:57.03010962146});
@@ -44,7 +44,7 @@ function pick(s,pl,host,width){
  }
  // A remote IFM is counted at its actual rail. Never move a specified gateway to another panel.
  const specified=pl.gateways.reduce((n,g)=>n+boundedQty(g.qty),0);
- const qty=boundedQty(Math.max(0,(host?.gatewaysRecommended??pl.gatewaysRecommended)-specified));
+ const qty=boundedQty(host?.gatewaysProposed??Math.max(0,(host?.gatewaysRecommended??pl.gatewaysRecommended)-specified));
  const candidates=Array.from({length:qty},(_,i)=>({...gate,
   ...(s.routing.assumptions.smartIoSelection?{code:'GW0101'}:{}),uid:'reserve-gw-'+i,status:'estimate',
   gatewayId:null,gatewayIndex:i,label:s.routing.assumptions.smartIoSelection?'GW0101 · расчёт 24 В DC':'GW100 · выбор питания'}));
@@ -100,7 +100,7 @@ function sharedZones(geometry,blocks,col,depth=gate.depth){
   const plate=blocks.find(b=>b.category==='plate'&&b.communication&&onRow(b)&&
    left(b)<=left(rail)&&right(b)>=right(rail)&&b.h>=DIN_PLATE_HEIGHT);
   const modules=blocks.filter(b=>b.category==='ifm'&&onRow(b)).sort((a,b)=>a.x-b.x);
-  if(!plate||!modules.length||modules.length>ifmLayout.rowCapacity||
+  if(!plate||!modules.length||modules.length>ifmRailCapacity()||
    modules.some((b,i)=>!(b.w>=IFM_FRONT.width)||!Number.isFinite(b.x)||left(b)<left(rail)||
     right(b)>right(rail)||i&&left(b)<right(modules[i-1])-.01))continue;
   const start=right(modules.at(-1)),ifmOccupiedMM=start-left(rail);
@@ -139,7 +139,8 @@ function gateCapacity(b,reserve){
 export function planSmartMounting(project,geometry,schedule){
  const rails=[],items=[],unplaced=[];
  if(!project.settings.smartPanel)return {rails,items,unplaced};
- const startPhys=geometry.solids.filter(b=>occupancy.has(b.category));
+ const startPhys=geometry.solids.filter(b=>occupancy.has(b.category)).map(b=>
+  b.category==='plate'&&b.modular?{...b,h:DIN_ROW_HEIGHT*step}:b);
  const reserve=schedule.routing.assumptions.reservePct;
  const loads=networkHostLoads(schedule,project);
  for(const pl of schedule.routing.panels){

@@ -13,6 +13,12 @@ import {deviceSize,moduleRule,FAMILIES,selectBus} from './catalog.mjs';
 import {article} from './references.mjs';
 import {mountingModules} from './layout-rules.mjs';
 const eligible=d=>d.role==='feeder'&&d.kind==='breaker'&&d.poles>=3;
+function compactPair(d,km){
+ const product=resolve('Km',km);
+ return eligible(d)&&d.poles===3&&d.mount==='fixed'&&!d.customSize&&!d.upstream&&
+  ['CCB100','CCB160','CCB250'].includes(d.frame)&&product?.compactPlate===true&&
+  ['w','h','d'].every(k=>product[k]===km[k]);
+}
 // Co-located QF occupies real mounting modules in a 32M frame, never
 // a copied symbol or a second equipment list entry. Width excludes side bays.
 const canCombine=d=>FAMILIES[d.frame]?.family==='CCB'&&d.kind==='breaker';
@@ -151,6 +157,8 @@ function errors(p,d,c,preview=false){
  const m=d.motorChain;
  if(!m)return [];
  if(!eligible(d))return ['Выберите отходящий трёх- или четырёхполюсный выключатель.'];
+ if(m.inline)return compactPair(d,m.contactor)&&d.orientation==='horizontal'&&!m.starter&&!m.columnId&&!m.directFeed&&!m.integrated
+  ?[]:['Для общей платы 3М нужен горизонтальный стационарный CCB100–250 3P и контактор MC1D40–65 без УПП.'];
  if(m.integrated!=null&&typeof m.integrated!=='boolean')return ['Неверный тип установки выключателя.'];
  if(m.integrated&&!canCombine(d))return ['На общей раме с пусковой платой ставится автомат SystemePact CCB.'];
  if(m.integrated&&d.upstream)return ['Для дополнительного аппарата перед QF выберите отдельную пусковую раму.'];
@@ -354,8 +362,8 @@ function productFields(k,current){
  const v=current||defaults[k],km=k==='Km',name=km?'Линейный контактор KM · референс':'Устройство плавного пуска UZ · референс';
  const manual=opt('',v.ref,'Габаритный контур · без артикула');
  const select=manual+(km?[...new Set(motorContactors.map(a=>a.coil))].map(coil=>
-  '<optgroup label="MC1G · катушка '+esc(coil)+'">'+motorContactors.filter(a=>a.coil===coil).map(a=>
-   opt(a.ref,v.ref,a.ref+' · '+a.a+' А (AC-3) · '+a.kw+' кВт · '+coil)).join('')+'</optgroup>').join(''):
+  '<optgroup label="Катушка '+esc(coil)+'">'+motorContactors.filter(a=>a.coil===coil).map(a=>
+   opt(a.ref,v.ref,a.ref+' · '+a.a+' А (AC-3) · '+(a.kw?a.kw+' кВт · ':'')+coil)).join('')+'</optgroup>').join(''):
   motorStarters.map(a=>opt(a.ref,v.ref,a.ref+' · '+a.a+' А · '+mcNum(a.kw)+' кВт · 400 В · встроенный байпас')).join(''));
  return '<div class="full" style="min-width:0" data-mc-group="'+k+'"><label>'+name+
   '<select name="mc'+k+'Ref" style="min-width:0;max-width:100%">'+select+'</select></label>'+
@@ -372,6 +380,7 @@ export function motorFields(p,d){
  return '<div class="form-grid device-pane" data-pane="motorChain"><label class="full">Состав пуска'+
   '<select name="mcMode">'+opt('',mode,'Без аппаратов')+opt('km',mode,'Контактор KM')+opt('kmUz',mode,'Контактор KM → УПП')+'</select></label>'+
   productFields('Km',m?.contactor)+productFields('Uz',m?.softStarter)+
+  '<small class="full">Стационарный CCB100–250 3P с MC1D40/50/65 без УПП размещается горизонтально на общей плате 3М. Согласование аппаратов и зазоры проверьте отдельно.</small>'+
   '</div>';
 }
 export function bindMotorFields(p,d,body){
@@ -424,6 +433,11 @@ function readMotorFieldsBase(d,data,{apply=false}={}){
   // Applying the motor pane is an explicit placement action, including a
   // legacy detached line that still has the same two catalogue references.
   if(!unchanged||apply&&!onHost){
+   if(!starter&&compactPair(d,contactor)){
+    d.orientation='horizontal';d.orientationManual=true;
+    d.motorChain={inline:true,starter:false,contactor};
+    return;
+   }
    const keep=onHost&&Number.isFinite(prev.plateOffsetMm);
    d.motorChain={columnId:d.columnId,integrated:true,directFeed:true,starter,contactor,softStarter,
     ...(keep?{plateOffsetMm:prev.plateOffsetMm}:{})};

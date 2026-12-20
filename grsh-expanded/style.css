@@ -213,7 +213,7 @@ form.smart-actions { align-items: end; }
 .sf-el[data-sf-layer=rf]{--stroke:#5c7994;--text:#344e62}
 
 /* Smart drawing workspace: show the drawing first, not a second dashboard. */
-.sf-canvas{overflow-anchor:none;scrollbar-width:none}
+.sf-canvas{overflow-anchor:none;scrollbar-width:none;cursor:grab;touch-action:none}
 .sf-canvas::-webkit-scrollbar{display:none}
 .sf-paper.zoom-drawing{user-select:none;flex:none}
 .sf-control .sf-optional{gap:7px;white-space:nowrap}
@@ -233,6 +233,8 @@ form.smart-actions { align-items: end; }
 .smart-drawing-content .sf-footer{padding:6px 12px}
 .smart-drawing-content .sf-detail-top,.smart-drawing-content .sf-detail-device{padding:12px}
 .smart-drawing-content .sf-counts small{font-size:10px}
+.sf-io-summary{margin-top:8px;font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.sf-io-summary span{display:block;color:#365865}
 .smart-drawing-content .sf-warning{margin-top:8px}
 .smart-drawing-content .smart-stats{margin:10px 0}
 .smart-drawing-content .sf-route{color:#7b4514}
@@ -241,6 +243,8 @@ form.smart-actions { align-items: end; }
 .smart-drawing-content .sf-line,.smart-drawing-content .sf-rect,.smart-drawing-content .sf-circle{stroke-width:1.1}
 .smart-drawing-content .sf-el.SMART_FRAME,.smart-drawing-content .sf-el.SMART_MUTED{stroke-width:.8}
 .smart-drawing-content .sf-line:is([data-sf-layer=ulp],[data-sf-layer=rtu],[data-sf-layer=tcp],[data-sf-layer=ethercat]){stroke-width:1.35}
+.sf-paper .sf-el.sf-traced{--wire-width:2.4px}
+.sf-paper .sf-el.sf-line[data-sf-wire]{stroke-width:var(--wire-width,var(--sf-trace-width,1.3px))}
 @media(min-width:981px){
  .surface:has(>.smart-drawing-content){container-type:size}
  .workspace:has(.smart-drawing-content) .heading{padding-block:12px}
@@ -293,6 +297,8 @@ form.smart-actions { align-items: end; }
 
 .sf-wire-key{display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;font-size:11px;color:#425b6b;padding:7px 12px;background:#fff;border-bottom:1px solid #d5e0e5}
 .sf-wire-key span{display:inline-flex;align-items:center;gap:7px}
+.sf-port-devices{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.sf-port-devices .sf-edit{width:auto;margin:0;padding:4px 7px;font-size:11px}
 .sf-wire-key i{display:inline-block;width:25px;height:0;border-top:2px solid #425b6b;position:relative}
 .sf-wire-key .dashed{border-top-style:dashed}
 .sf-wire-key .open{width:20px;margin-right:5px;border-top-style:dashed;border-color:#985e26}
@@ -381,3 +387,25 @@ form.smart-actions { align-items: end; }
  .workspace:has(.scene-surface) .heading p{display:none}
  .workspace:has(.scene-surface) .toolbar{max-height:175px;overflow:auto;flex-shrink:0}
 }
+
+.workspace>header.book-header{gap:16px;flex-wrap:wrap;height:auto;min-height:84px;padding:12px 22px}
+.book-header .eyebrow{text-transform:uppercase;display:block;margin:0 0 4px;line-height:14px}
+.book-header .book-name,.book-header .board-switch{display:block;flex:1 1 152px;min-width:0}
+.book-header .board-switch{flex:1 1 264px;max-width:430px}
+.book-header .board-switch>div,.board-buttons{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.book-header #boardSelect{min-width:102px;flex:1;width:0;text-overflow:ellipsis;font-weight:600}
+.book-header #editBoard{padding:0 10px;font-weight:bold}
+.book-header #projectName{min-width:0;max-width:none;width:100%;text-overflow:ellipsis;height:36px}
+.book-header #saveStatus{width:110px;text-align:right;white-space:normal}
+.book-header .file-actions{margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
+.book-header button,.book-header select{height:36px;padding:0 11px}
+#boardDialog{width:508px}
+#boardFields{display:grid;gap:18px;padding:22px 26px}
+#boardFields label{display:grid;gap:7px;min-width:0}
+#boardFields :is(input,select){width:100%;min-width:0;height:40px}
+#boardFields small{color:#57727f;font-size:13px;line-height:1.55}
+.board-buttons{justify-content:flex-end;flex-wrap:wrap;gap:8px}
+.board-buttons button:first-child:not(.primary){margin-right:auto}
+#boardError:not(:empty){padding:0 26px 22px;color:#b2373b;overflow-wrap:anywhere}
+@media(max-width:1400px){.book-header .file-actions{gap:5px}.book-header #saveStatus{max-width:92px;white-space:normal}.workspace>header.book-header{padding:10px 16px;gap:10px}}
+@media(max-width:1170px){.book-header .file-actions{width:100%}.book-header #saveStatus{margin-right:auto;max-width:none}}

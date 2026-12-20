@@ -1,6 +1,7 @@
 import {pmPlan} from './smart-pm.mjs';
 import {IO200} from './smart-io-selection.mjs';
-import {ifmSupply} from './smart-column-ports.mjs';
+import {ifmSupply,IFM_GROUP_LIMIT} from './smart-column-ports.mjs';
+import {ifmGroup} from './layout-rules.mjs';
 import {planSmartPanels} from './smart-routing.mjs';
 import {autoAvrController,applyAvrNetwork} from './smart-avr.mjs';
 // Read-only signal overlay, NOT a wiring approval or a source for the order.
@@ -35,13 +36,16 @@ function scheduleFor(schedule,project){
   return c?{...p,role:c.role??p.role,smartRtuLengthM:c.smartRtuLengthM??p.smartRtuLengthM}:p;
  });
  const routing=planSmartPanels(panels,schedule.extras,{reservePct:project?.settings?.smartReservePct??a.reservePct??20,smartRtuMode:mode,
+  smartGatewayCrossSection:project?.settings?.smartGatewayCrossSection??a.smartGatewayCrossSection,
+  smartShareOverflow:project?.settings?.smartShareOverflow??a.smartShareOverflow,
   smartIoSelection:a.smartIoSelection===true,panelWidths:Object.fromEntries([...inputs].map(([id,c])=>[id,c.width]))});
  return {...schedule,panels,routing};
 }
 // Both the UI and embedding callers can use a network, routing or schedule.
 export function readColumnRouting(plan){
  const c=plan?.columnRouting??plan?.routing?.columnRouting;
- if(c)return {...c,rows:c.rows.map(r=>({...r,ifmHosts:[...r.ifmHosts]})),warnings:[...c.warnings]};
+ if(c)return {...c,rows:c.rows.map(r=>({...r,ifmHosts:[...r.ifmHosts],entries:r.entries.map(v=>({...v})),
+  ...(r.sources?{sources:r.sources.map(s=>({...s}))}:{})})),warnings:[...c.warnings]};
  return {mode:'legacy',rows:[],gatewayCount:0,feederGatewayCount:0,feederGatewayMin:0,
   warnings:['Сохранена прежняя оценка RS-485. Для пересчёта по колоннам переключите проект вручную.']};
 }
@@ -50,7 +54,7 @@ function assumptionsFor(s){
  const usablePerPort=count(a.usablePerPort)||Math.floor(100*nodesPerPort/(100+reservePct));
  if(usablePerPort<1)throw RangeError('Для проектного запаса на сегменте нет свободного места.');
  return {...a,reservePct,nodesPerPort,usablePerPort,portsPerGateway:2,capacityConfirmed:false,
-  maxAdjacentIfm:12,planningOnly:true,port:null,address:null};
+  maxAdjacentIfm:IFM_GROUP_LIMIT,planningOnly:true,port:null,address:null};
 }
 function railMap(schedule){
  const m=new Map();
@@ -68,7 +72,16 @@ function hosts(schedule){
  const a=assumptionsFor(schedule),rails=railMap(schedule),byId=new Map(),unresolved=[];
  const plans=schedule.routing?.panels??[];
  const columns=schedule.routing?.columnRouting;
- const targets=new Map((columns?.rows??[]).map(r=>[r.sourcePanelId,r]));
+ const targets=new Map();
+ for(const row of columns?.rows??[]){
+  for(const piece of row.entries){
+   const id=piece.sourcePanelId??row.sourcePanelId;
+   if(!targets.has(id))targets.set(id,new Map());
+   const map=targets.get(id);
+   if(!map.has(piece.index))map.set(piece.index,[]);
+   map.get(piece.index).push({column:row,offset:piece.offset,quantity:piece.qty});
+  }
+ }
  const seen=new Set(),duplicates=new Set();
  for(const e of schedule.extras??[])if(e.active!==false&&identity(e.id)){
   const id=identity(e.id);if(seen.has(id))duplicates.add(id);seen.add(id);
@@ -78,7 +91,7 @@ function hosts(schedule){
   byId.set(pl.id,{pl,gates,entries:[],rtu:0,gatewaysAssigned:gates.reduce((n,g)=>n+(g.invalid?0:count(g.qty)),0)});
  }
  for(const source of [...plans,...(schedule.routing?.unassigned??[])]){
-  for(const route of source.routes??[]){
+  for(const [routeIndex,route] of (source.routes??[]).entries()){
    const deviceId=identity(route.deviceId)||null,quantity=count(route.qty);
    const rail=route.hasIfm?rails.get(deviceId):null;
    const panelId=route.hasIfm?route.ifmPanelId:source.id,host=byId.get(panelId);
@@ -92,10 +105,18 @@ function hosts(schedule){
    else if(!host)entry.reason='invalidHost';
    else if(route.hasIfm&&(!rail||rail.panelId!==panelId||quantity!==1))entry.reason='invalidIfm';
    else if(columns){
-    const row=targets.get(source.id);
-    if(!row||row.status==='missing'||!row.port||!row.gatewayId)
-     entry.reason=route.status==='incompleteColumn'?'incompleteColumn':row?.reason||'invalidGateway';
-    else entry.column=row;
+    const pieces=targets.get(source.id)?.get(routeIndex)??[];
+    if(pieces.reduce((sum,v)=>sum+v.quantity,0)!==quantity)entry.reason='invalidGateway';
+    else{
+     for(const piece of pieces){
+      const row=piece.column,part={...entry,...piece};
+      if(row.status==='missing'||!row.port||!row.gatewayId){
+       part.reason=route.status==='incompleteColumn'?'incompleteColumn':row.reason||'invalidGateway';
+       unresolved.push(part);
+      }else byId.get(row.sourcePanelId).entries.push(part);
+     }
+     continue;
+    }
    }else if(requested){
     const hits=host.gates.filter(g=>g.id===requested&&!g.invalid&&g.explicitId&&g.qty===1);
     if(hits.length!==1)entry.reason='invalidGateway';
@@ -111,13 +132,13 @@ function hosts(schedule){
  }
  for(const h of byId.values()){
   if(columns){
-   h.column=targets.get(h.pl.id);
+   h.columns=columns.rows.filter(r=>r.sourcePanelId===h.pl.id);
    h.rtu=h.pl.rtu;
    h.segmentsRequired=h.pl.segmentsRequired;h.gatewaysRecommended=h.pl.gatewaysRecommended;
    // Order whole rails, farthest first; never interleave IFMs from different hosts.
-   const end=byId.get(h.column?.gatewayPanelId)?.pl.index??h.pl.index;
    const sourceIndex=e=>e.rail?.panelIndex??e.source.index;
-   h.entries.sort((x,y)=>Math.abs(sourceIndex(y)-end)-Math.abs(sourceIndex(x)-end)||
+   const distance=e=>Math.abs(sourceIndex(e)-(byId.get(e.column.gatewayPanelId)?.pl.index??h.pl.index));
+   h.entries.sort((x,y)=>x.column.partIndex-y.column.partIndex||distance(y)-distance(x)||
     sourceIndex(x)-sourceIndex(y)||(x.rail?.row??Infinity)-(y.rail?.row??Infinity)||
     (x.rail?.index??0)-(y.rail?.index??0));
    continue;
@@ -135,7 +156,8 @@ export function networkHostLoads(schedule,project){
  schedule=scheduleFor(schedule,project);
  const result=new Map();
  for(const [id,h] of hosts(schedule).byId)result.set(id,{id,rtu:h.rtu,
-  gatewaysAssigned:h.gatewaysAssigned,gatewaysRecommended:h.gatewaysRecommended,segmentsRequired:h.segmentsRequired});
+  gatewaysAssigned:h.gatewaysAssigned,gatewaysRecommended:h.gatewaysRecommended,segmentsRequired:h.segmentsRequired,
+  ...(h.columns?{gatewaysProposed:h.pl.gatewaysProposed}:{})});
  return result;
 }
 
@@ -216,12 +238,12 @@ export function planSmartNetwork(project,schedule,mounting){
    devices.set(deviceId,b);
   }
   channels.set(id,[]);
-  const gs=[],estimates=Math.max(0,h.gatewaysRecommended-h.gates.reduce((n,g)=>n+count(g.qty),0));
+  const gs=[],estimates=h.pl.gatewaysProposed??Math.max(0,h.gatewaysRecommended-h.gates.reduce((n,g)=>n+count(g.qty),0));
   const size=estimates+h.gates.reduce((n,g)=>n+count(g.qty),0);
   function gateway(g,j){
    const estimated=!g,uid=g?g.id+'#'+j:'reserve-gw-'+j;
    const m=placed.get(key(id,uid)),ref=g?.ref||(a.smartIoSelection&&estimated?'GW0101':m?.code||'GW0101/GW0102');
-   const automatic=estimated&&columns?.rows.find(r=>r.status==='estimate'&&r.gatewayPanelId===id)?.gatewayLabel;
+   const automatic=estimated&&columns?.rows.find(r=>r.status==='estimate'&&r.gatewayId===key('estimate',id,j))?.gatewayLabel;
    const label=automatic||(g&&showId(g.id))||('GW-'+(i+1)+(size>1?'.'+(gs.length+1):''));
    const gid=g?.id??key('estimate',id,j);
    const gw=node('gateway',[id,uid],id,g?.qty>1&&showId(g.id)?label+'.'+(j+1):label,{
@@ -353,7 +375,7 @@ export function planSmartNetwork(project,schedule,mounting){
      t.gatewayIds.push(record.gatewayId);t.gatewayLabels.push(record.gatewayLabel);
     }
     if(segmentId&&!t.segmentIds.includes(segmentId))t.segmentIds.push(segmentId);
-    if(t.segmentIds.length>1)t.segmentId=null;
+    if(t.segmentIds.length>1||t.unresolved)t.segmentId=t.port=null;
     if(t.gatewayIds.length>1||t.unresolved){t.gatewayId=null;t.gatewayRef=null;}
     t.gatewayLabel=t.unresolved?null:t.gatewayLabels.join(' / ')||null;
     if(extraId)byExtra[extraId]=t;
@@ -390,7 +412,7 @@ export function planSmartNetwork(project,schedule,mounting){
   if(reason)open(n,'rtu',reason,{via:'RS-485 · Modbus RTU',signals:r.signals});
   return n;
  }
- for(const entry of unresolved)for(let i=0;i<Math.max(1,entry.quantity);i++)terminal(entry,i,null,null);
+ for(const entry of unresolved)for(let i=0;i<Math.max(1,entry.quantity);i++)terminal(entry,(entry.offset??0)+i,null,null);
  // One RTU bus per logical segment. Only consecutive neighbours in the SAME
  // group get a side connector. Different rails/groups never share its +24 V.
  for(const [id,h] of byId){
@@ -398,17 +420,19 @@ export function planSmartNetwork(project,schedule,mounting){
   const batches=new Map(gs.map(g=>[g,[]]));
   let auto=0;
   if(columns){
-   const row=h.column;
-   const gw=gateways.get(row?.gatewayPanelId)?.find(v=>v.gatewayId===row.gatewayId&&v.status!=='missing');
-   const actual=h.entries.reduce((n,e)=>n+e.quantity,0);
-   // A bad or stale row cannot be converted to a partial live-looking branch.
-   if(!gw||actual!==h.rtu||!row.port){
-    for(const entry of h.entries)for(let j=0;j<entry.quantity;j++)terminal(entry,j,null,null,'invalidGateway');
-    continue;
+   for(const row of h.columns){
+    const gw=gateways.get(row.gatewayPanelId)?.find(v=>v.gatewayId===row.gatewayId&&v.status!=='missing');
+    const batch=[];
+    for(const entry of h.entries)if(entry.column===row)
+     for(let j=entry.offset;j<entry.offset+entry.quantity;j++)batch.push({entry,j});
+    // Never draw an incomplete trunk, or combine ports of the same gateway.
+    if(!gw||batch.length!==row.rtu||!row.port||batch.length>a.usablePerPort){
+     for(const {entry,j} of batch)terminal(entry,j,null,null,'invalidGateway');
+     continue;
+    }
+    if(!batches.has(gw))batches.set(gw,[]);
+    batches.get(gw).push(batch);gw.rtuCount+=batch.length;
    }
-   const batch=[];
-   for(const entry of h.entries)for(let j=0;j<entry.quantity;j++)batch.push({entry,j});
-   batches.set(gw,[batch]);gw.rtuCount+=actual;
   }else for(const entry of h.entries)for(let j=0;j<entry.quantity;j++){
    const gw=entry.selected?gs.find(g=>g.gatewayId===entry.selected.id):gs[Math.floor(auto++/perGateway)];
    if(!gw||gw.rtuCount>=perGateway){
@@ -419,29 +443,33 @@ export function planSmartNetwork(project,schedule,mounting){
    b.at(-1).push({entry,j});gw.rtuCount++;
   }
   for(const [gw,groups] of batches)for(const [ordinal,group] of groups.entries()){
-   const port=columns?h.column.port:null;
+   const row=group[0].entry.column,port=row?.port??null;
    const sid=key('segment',gw.id,columns?port-1:ordinal);
    const fields={panelId:id,gatewayId:gw.gatewayId,status:gw.status,proposed:gw.proposed};
    const chain=group.map(({entry,j})=>({entry,n:terminal(entry,j,gw,sid)})).filter(b=>b.n);
    if(!chain.length)continue;
    const seg={...fields,id:sid,port,address:null,capacityConfirmed:false,
-    ...(columns?{sourcePanelId:id,gatewayPanelId:gw.panelId,ifmGroups:[],crossSection:h.column.crossSection,
-     lengthM:h.column.lengthM,lengthLimitM:a.lengthLimitM,capacityLimit:a.nodesPerPort,planningOnly:true}:{}),
+    ...(columns?{sourcePanelId:id,gatewayPanelId:gw.panelId,ifmGroups:[],crossSection:row.crossSection,
+     workingLimit:a.usablePerPort,lengthM:row.lengthM,lengthLimitM:a.lengthLimitM,capacityLimit:a.nodesPerPort,planningOnly:true}:{}),
     nodeIds:chain.map(b=>b.n.id),deviceIds:chain.map(b=>b.n.deviceId).filter(Boolean),
     gatewayNodeId:gw.id,qty:chain.length,required:Math.ceil(chain.length*(100+a.reservePct)/100),jumperCount:0};
-   segments.push(seg);p.segmentIds.push(sid);
+   if(row?.sources)seg.sources=row.sources.map(s=>({...s}));
+   segments.push(seg);
+   if(seg.sources){
+    for(const src of seg.sources)index.get(src.panelId).segmentIds.push(sid);
+   }else p.segmentIds.push(sid);
    let adjacent=1;
    for(const [j,{entry,n}] of chain.entries()){
     const next=chain[j+1]?.n??gw;
     const jumper=n.kind==='ifm'&&next.kind==='ifm'&&n.panelId===next.panelId&&n.railSlot===next.railSlot&&
-     n.railIndex+1===next.railIndex&&adjacent<a.maxAdjacentIfm;
+     n.railIndex+1===next.railIndex&&ifmGroup(n.railIndex)===ifmGroup(next.railIndex)&&adjacent<a.maxAdjacentIfm;
     if(columns&&n.kind==='ifm'){
      if(adjacent===1)seg.ifmGroups.push({panelId:n.panelId,railSlot:n.railSlot,nodeIds:[],supply:'24 В DC',supplyConfirmed:false});
      seg.ifmGroups.at(-1).nodeIds.push(n.id);
     }
     adjacent=jumper?adjacent+1:1;
     if(jumper)seg.jumperCount++;
-    edge(n,next,'rtu',{...fields,port,...(columns?{sourcePanelId:id,gatewayPanelId:gw.panelId,
+    edge(n,next,'rtu',{...fields,port,...(columns?{sourcePanelId:entry.source.id,gatewayPanelId:gw.panelId,
      panelId:n.panelId,planningOnly:true}:{}),deviceId:n.deviceId,segmentId:sid,jumper,power:jumper?'24 В DC':null,
      via:jumper?'SPC-SC-CM':'RS-485 · Modbus RTU',signals:entry.route.signals,
      explicit:!!entry.route.requestedGatewayId,routeConfirmed:false});
@@ -450,10 +478,12 @@ export function planSmartNetwork(project,schedule,mounting){
  }
  for(const p of panels){
   const gs=gateways.get(p.id);
-  p.rtuResolved=columns?segments.filter(s=>s.panelId===p.id).reduce((k,s)=>k+s.qty,0):gs.reduce((k,g)=>k+g.rtuCount,0);
+  p.rtuResolved=columns?segments.reduce((k,s)=>k+(s.sources?
+   s.sources.find(r=>r.panelId===p.id)?.rtu??0:s.panelId===p.id?s.qty:0),0):gs.reduce((k,g)=>k+g.rtuCount,0);
   if(columns){
-   const row=out.columnRouting.rows.find(r=>r.sourcePanelId===p.id),seg=segments.find(v=>v.panelId===p.id);
-   if(row&&seg){
+   for(const row of out.columnRouting.rows.filter(r=>r.sourcePanelId===p.id)){
+    const seg=segments.find(v=>v.panelId===p.id&&v.gatewayId===row.gatewayId&&v.port===row.port);
+    if(!seg)continue;
     for(const group of seg.ifmGroups)group.ifmSupply=ifmSupply(group.nodeIds.length,a.reservePct);
     row.segmentId=seg.id;row.groupSizes=seg.ifmGroups.map(r=>r.nodeIds.length);
     row.jumpers=seg.jumperCount;row.supplyGroups=seg.ifmGroups.length;

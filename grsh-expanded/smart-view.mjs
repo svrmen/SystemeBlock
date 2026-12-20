@@ -141,7 +141,7 @@ function diagram({panels,routing}){
   const extra=c.rows.filter(r=>r.ports).map(r=>`<div class="smart-node"><strong>${E(r.ref||r.name)} × ${r.qty}</strong><small>${E(links[r.port])}</small></div>`).join('');
   return `<section class="smart-panel"><h3>${E(title(c))}</h3>
    <div class="smart-nodes">${extra}${nodes||(!extra?'<small>Нет выбранных сигналов</small>':'')}</div>
-   <div class="smart-ports">${channel('di')}<span class="smart-rtu">RTU · ${count('rtu')}<small>узлов; с запасом: ${plan?.rtuRequired??0}; шлюзы ${plan?.gatewaysAssigned??0} / оценка ${plan?.gatewaysRecommended??0}</small></span>${channel('do')}</div>${plan?.ioSelection?.warnings?.length?`<details class="note amber"><summary>Условия подбора I/O</summary><p>${plan.ioSelection.warnings.map(x=>E(x.message??x)).join('<br>')}</p></details>`:''}</section>`;
+   <div class="smart-ports">${channel('di')}<span class="smart-rtu">RTU · ${count('rtu')}<small>узлов · с запасом ${plan?.rtuRequired??0} · сегментов ${plan?.segmentsRequired??0} · шлюзы ${plan?.gatewaysAssigned??0} / оценка ${plan?.gatewaysRecommended??0}</small></span>${channel('do')}</div>${plan?.ioSelection?.warnings?.length?`<details class="note amber"><summary>Условия подбора I/O</summary><p>${plan.ioSelection.warnings.map(x=>E(x.message??x)).join('<br>')}</p></details>`:''}</section>`;
  }).join('');
  return `<label class="smart-toggle">Запас сверх нагрузки, % <input type="number" min="0" max="100" value="${routing.assumptions.reservePct}" id="smartReserve"></label>`+
   `<div class="smart-scroll smart-diagram">${cards}</div>`;

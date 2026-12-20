@@ -228,11 +228,11 @@ export function svg(g) {
   const target=s.id&&(!g.layout||['HIT','COLUMN_HIT'].includes(s.layer));
   const title=target&&g.layout?` aria-label="${escape(g.objectLabels.get(s.id)||s.id)}"`:'';
   if(s.layer==='PLATE_HIT'){
-   const label='Переместить монтажную плату';
+   const label=s.rowDeviceId?'Переместить DIN-рейку со всеми автоматами':'Переместить монтажную плату';
    return `<rect class="s-PLATE_HIT" data-plate="${escape(s.id)}" tabindex="0" role="button" aria-label="${label}" x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}"><title>${label}</title></rect>`;
   }
   const attrs=`class="s-${s.layer}"${s.motorTarget?' data-motor-part="'+escape(s.motorTarget)+'"':''}${target?` data-object="${escape(s.id)}" tabindex="0" role="button"${title}`:
-   s.id&&g.layout?` data-layout-part="${escape(s.id)}"`:''}`;
+   s.id&&g.layout?` data-layout-part="${escape(s.id)}"`:''}${s.rowDeviceId?` data-din-row="${escape(s.rowDeviceId)}"`:''}`;
   if(s.type==='line')return `<line ${attrs} x1="${s.x}" y1="${s.y}" x2="${s.x2}" y2="${s.y2}"/>`;
   if(g.layout&&s.layer==='HIT'&&g.objectLabels?.get(s.id)?.includes(' · слева: ')){
    return `<rect ${attrs} x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}"><title>${escape(g.objectLabels.get(s.id))}</title></rect>`;

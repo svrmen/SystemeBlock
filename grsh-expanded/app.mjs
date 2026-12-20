@@ -1,3 +1,5 @@
+import {makeBook,readBook,fileStem} from './workspace.mjs';
+import {showHeader,bindWorkspace} from './workspace-view.mjs';
 import {copyMotorStarter} from './motor-copies.mjs';
 import {bindMotorCopyDrags,openMotorCopyEditor} from './motor-copy-ui.mjs';
 import {bindMotorFields,motorTab,motorFields,readMotorFields,motorFormErrors,assertMotorChains,allocateMotorColumn,motorOwner,motorPlateTravel,moveMotorPlate,suggestMotorPlates,setMotorPlates} from './motor-chain.mjs';
@@ -14,7 +16,7 @@ import {avrControllerName,schematic,elevation,svg,escape,dxf2d,dxf3d} from './dr
 import {surveyDefaults,surveyFields,surveyScheme,surveyAutomation} from './survey.mjs';
 import {drawingViewport} from './drawing-viewport.mjs';
 import {ccbIncomerDoorColumns} from './ccb-inputs.mjs';
-import {avrMoveOptions,moveAvrAssembly,canAddIncomerFeeders,placeInSelectedColumn,deviceDragPlan,reviewDeviceDrop,commitDeviceDrop,moveMountingPlate,repositionEditedDevice,updateEditedAccessories,
+import {avrMoveOptions,moveAvrAssembly,canAddIncomerFeeders,assertPlacementRetained,placeAddedDevices,placeInSelectedColumn,deviceDragPlan,reviewDeviceDrop,commitDeviceDrop,moveMountingPlate,repositionEditedDevice,updateEditedAccessories,
  setDeviceFrame,feederTrips,feederSelection,feederSelectionPlan,applyFeederSelection,ifmPlacement,requiresSmart5E,smartTrip,smartMeasurement,applySmartMeasurements} from './core.mjs';
 import {protectAvrDevice} from './smart-avr.mjs';
 import * as smartModular from './smart-modular.mjs';
@@ -42,15 +44,52 @@ function activateSmartPolicy(p){
  fitOwnMotors(p);
  return p;
 }
-const reviewCopy=false;
-try{const raw=localStorage.getItem(storageKey)??(!reviewCopy&&storageKey==='nku-grsh-expanded-smart-v1'?localStorage.getItem('nku-grsh-expanded-v1'):null);if(raw){project=applyEngineeringSettings(activateSmartPolicy(parseProject(raw)));if(!reviewCopy&&!policyActive(project)&&project.devices.some(d=>d.role==='incoming'))setScheme(project,project.settings.scheme)}}catch{}
+const exampleId=null;
+const workspaceKey=storageKey+'-workspace-v1';
+const histories=new WeakMap();
+const prepare=p=>applyEngineeringSettings(activateSmartPolicy(p));
+let book=makeBook(project);
+if(!exampleId)project.name='Щит 1';
+let loadWarning='';
+try{
+ const raw=localStorage.getItem(workspaceKey)??localStorage.getItem(storageKey)??
+  (storageKey==='nku-grsh-expanded-smart-v1'?localStorage.getItem('nku-grsh-expanded-v1'):null);
+ if(raw){book=readBook(raw,prepare);project=book.boards[book.active].project;$('#saveStatus').textContent='Открыт из браузера';}
+}catch(e){loadWarning='Не удалось прочитать автосохранение. '+e.message;}
+histories.set(book.boards[book.active],history);
+function activate(next,index,fresh=false){
+ book=next;book.active=index;
+ const board=book.boards[index];
+ project=board.project;
+ history=histories.get(board)??[];
+ histories.set(board,history);
+ selected=editing=dialogMode=null;
+ resetDrawingCameras();
+ smartTab='facade';
+ if(fresh)view='scheme';
+ persist();render();
+}
+function undoSnapshot(){
+ const name=project.name;
+ project=JSON.parse(history.pop());
+ project.name=name;
+ book.boards[book.active].project=project;
+}
 const names={smart:['Умный щит','Сигналы, интерфейсы и оборудование по панелям.'],scheme:['Электрическая схема','Структура питания, УГО и параметры аппаратов.'],layout:['Компоновка НКУ','Размещение аппаратов и конструктив SystemeBlock.'],thermal:['Тепловыделение','Потери аппаратов, токоведущих шин и мест соединений.'],bus:['Шины и соединения','Медные полосы Cu-ETP · подбор по току, температуре и исполнению.'],bom:['Спецификации','Оборудование, умный щит и конструктив.'],'3d':['Объёмная модель','Детальные модели аппаратов, реальные сечения шин и конструктив шкафа.'],survey:['Опросный лист','УГО и параметры аппаратов из электрической схемы.']};
 function toast(s){$('#toast').textContent=s;$('#toast').style.display='block';clearTimeout(window.toastTimer);window.toastTimer=setTimeout(()=>$('#toast').style.display='none',4500)}
 function checkpoint(){history.push(serialize(project));if(history.length>30)history.shift()}
-function persist(){try{localStorage.setItem(storageKey,serialize(project));$('#saveStatus').textContent='Сохранён в браузере'}catch{$('#saveStatus').textContent='Сохраните в файл'}}
-function change(fn){checkpoint();try{fn(project);const fromMotor=fitOwnMotors(project);applyEngineeringSettings(project);assertMotorChains(project);normalizeColumns(project);persist();render();
+function persist(){
+ book.boards[book.active].project=project;
+ try{
+  localStorage.setItem(workspaceKey,JSON.stringify(book));
+  $('#saveStatus').textContent='Сохранён в браузере';
+ }catch{$('#saveStatus').textContent='Сохраните в файл';}
+}
+function change(fn,{keepPlacement=false}={}){checkpoint();try{fn(project);const fromMotor=fitOwnMotors(project);applyEngineeringSettings(project);assertMotorChains(project);normalizeColumns(project);
+ if(keepPlacement)assertPlacementRetained(JSON.parse(history.at(-1)),project);
+ persist();render();
  if(fromMotor.changes.length)toast(fromMotor.changes.map(x=>x.name+(x.from!==x.to?' → стационарный, привод ':' · привод ')+x.motorRef).join(' · '));
- return true}catch(e){project=applyEngineeringSettings(activateSmartPolicy(parseProject(history.pop())));toast(e.message);return false}}
+ return true}catch(e){undoSnapshot();toast(e.message);return false}}
 function download(name,data,type='application/json'){const u=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),2000)}
 function option(values,current,labels={}){return values.map(v=>`<option value="${E(v)}" ${String(v)===String(current)?'selected':''}>${E(labels[v]??v)}</option>`).join('')}
 function feederTripOptions(current){
@@ -92,7 +131,7 @@ function open3D(container,token){
   canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();if(active())fallback();},{once:true});
  }).catch(fallback);
 }
-function toolbar(){let html='';if(view==='scheme')html=`<select id="schemeType">${option(['one','two-one','two-tie','three-tie'],project.settings.scheme,{'one':'Один ввод','two-one':'Два ввода · одна секция','two-tie':'Два ввода + секционный','three-tie':'Три ввода + секционный'})}</select><label class="smart-toggle"><input type="checkbox" id="quickSmart" ${project.settings.smartPanel?'checked':''}> Умный щит</label><button data-act="add">＋ Аппарат</button><button data-act="reset" class="danger">Сбросить</button><span class="spacer"></span><button data-act="auto" class="primary">Сформировать щит →</button><button data-act="dxf">DXF схемы</button>`;
+function toolbar(){let html='';if(view==='scheme')html=`<select id="schemeType">${option(['one','two-one','two-tie','three-tie'],project.settings.scheme,{'one':'Один ввод','two-one':'Два ввода · одна секция','two-tie':'Два ввода + секционный','three-tie':'Три ввода + секционный'})}</select><label class="smart-toggle"><input type="checkbox" id="quickSmart" ${project.settings.smartPanel?'checked':''}> Умный щит</label><button data-act="add">＋ Аппарат</button><button data-act="reset" class="danger">Очистить щит</button><span class="spacer"></span><button data-act="layoutFromScheme" class="primary">${project.columns.length?'К компоновке':'Сформировать щит'} →</button><button data-act="dxf">DXF схемы</button>`;
  if(view==='layout')html=`${[['sheet','Фасад и план'],['front','Фасад'],['internal','Внутри'],['top','Сверху']].map(([mode,label])=>
   `<button data-act="${mode}" class="${layoutView===mode?'active':''}" aria-pressed="${layoutView===mode}">${label}</button>`).join('')}<button data-act="column">＋ Рама</button><button data-act="add">＋ Аппарат</button><span class="spacer"></span><button data-act="auto">Автокомпоновка</button><button data-act="dxf">DXF</button>`;
  if(view==='thermal')html='<button type="button" class="active" aria-pressed="true">Тепловыделение</button><button type="button" data-act="showBus">Шины и соединения</button>';
@@ -213,7 +252,7 @@ function render(){
  if(project.settings.smartPanel)project.settings.smartMeasurementPolicy=1;
  if(!project.settings.smartPanel&&view==='smart')view='scheme';
  $('#navigation [data-view="smart"]').hidden=!project.settings.smartPanel;
- const token=++renderToken;viewportEvents?.abort();viewport=null;viewportEvents=null;$('#inspector').hidden=['survey','smart','thermal','bus','bom'].includes(view);scene?.dispose();scene=null;$('#projectName').value=project.name;$('#viewTitle').textContent=names[view][0];$('#viewSubtitle').textContent=names[view][1];document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===view||(b.dataset.view==='thermal'&&view==='bus')));toolbar();const surface=$('#surface');surface.classList.toggle('scene-surface',view==='3d');
+ const token=++renderToken;viewportEvents?.abort();viewport=null;viewportEvents=null;$('#inspector').hidden=['survey','smart','thermal','bus','bom'].includes(view);scene?.dispose();scene=null;showHeader(book);$('#undo').disabled=!history.length;$('#viewTitle').textContent=names[view][0];$('#viewSubtitle').textContent=names[view][1];document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===view||(b.dataset.view==='thermal'&&view==='bus')));toolbar();const surface=$('#surface');surface.classList.toggle('scene-surface',view==='3d');
  if(view==='scheme'||view==='layout')renderDrawingView(surface);
  if(view==='thermal'){
   surface.innerHTML='<div class="content" role="status">Загружается расчёт тепловыделения…</div>';
@@ -358,21 +397,18 @@ function syncDwgButtons(){
  if(surveyExporting&&!b.disabled){b.dataset.pendingDwg=b.textContent;b.textContent='Формируется DWG…';b.disabled=true;}
  else if(!surveyExporting&&b.hasAttribute('data-pending-dwg')){b.disabled=false;b.textContent=b.dataset.pendingDwg;delete b.dataset.pendingDwg;}
 }
-async function downloadSurveyDwg(segmentedIncomers=false,smart=false){
- if(surveyExporting||(!project.devices.length&&(!smart||!project.columns.length)))return;
- const filename=(project.name||'НКУ').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,100)+
-  (smart?' — Умный щит.dwg':segmentedIncomers?' — опросный лист, отдельные двери вводов.dwg':' — опросный лист.dwg');
- const endpoint=new URL(document.documentElement.dataset.surveyDwgEndpoint,document.baseURI);
- const exportProject=segmentedIncomers?{...project,settings:{...project.settings,incomerDoorMode:'segmented'}}:project;
- surveyExporting=true;
- syncDwgButtons();
- try{
-  let response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:smart?JSON.stringify({...JSON.parse(serialize(exportProject)),nkuDwgMode:'smart-2026-12-14'}):serialize(exportProject)});
+function setDwgBusy(flag){surveyExporting=flag;syncDwgButtons();}
+async function requestDwg(p,smart,workName){
+ const online=document.documentElement.dataset.surveyDwgEndpoint;
+ const endpoint=new URL(online||(smart?'./api/survey-dwg?smart=1':'./api/survey-dwg'),document.baseURI);
+ const exportProject=workName&&workName!==p.name?{...p,name:workName+' · '+p.name}:p;
+ const body=online&&smart?JSON.stringify({...exportProject,nkuDwgMode:'smart-2026-12-14'}):serialize(exportProject);
+ let response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body});
   if(response.status===202){
    const {job,receipt}=await response.json();
    endpoint.searchParams.set('job',job);
    const headers=receipt?{Authorization:`Bearer ${receipt}`}:{};
-   const deadline=Date.now()+125000;
+   const deadline=Date.now()+220000;
    while(response.status===202&&Date.now()<deadline){
     await new Promise(resolve=>setTimeout(resolve,2000));
     response=await fetch(endpoint,{headers});
@@ -380,10 +416,21 @@ async function downloadSurveyDwg(segmentedIncomers=false,smart=false){
    if(response.status===202)throw Error('Сервер DWG не ответил вовремя. Повторите выгрузку.');
   }
   if(!response.ok)throw Error((await response.json().catch(()=>null))?.error||'Экспорт DWG недоступен.');
-  download(filename,await response.blob(),'application/acad');
-  toast(smart?'DWG сформирован: опросные листы и фасад автоматики «Умный щит».':'DWG сформирован. Спецификация в конце комплекта.');
+
+ const blob=await response.blob();
+ if(!/^AC10[0-9]{2}$/.test(await blob.slice(0,6).text()))throw Error('Сервер не вернул файл DWG.');
+ return blob;
+}
+async function downloadSurveyDwg(segmentedIncomers=false,smart=false){
+ if(surveyExporting||(!project.devices.length&&(!smart||!project.columns.length)))return;
+ const filename=fileStem(project.name)+(smart?' — Умный щит.dwg':segmentedIncomers?' — опросный лист, отдельные двери вводов.dwg':' — опросный лист.dwg');
+ const p=segmentedIncomers?{...project,settings:{...project.settings,incomerDoorMode:'segmented'}}:project;
+ setDwgBusy(true);
+ try{
+  download(filename,await requestDwg(p,smart,book.name),'application/acad');
+  toast(smart?'DWG сформирован. Опросные листы и фасад автоматики «Умный щит».':'DWG сформирован. Спецификация в конце комплекта.');
  }catch(error){toast(error instanceof TypeError?'Не удалось подключиться к серверу DWG.':error.message);}
- finally{surveyExporting=false;syncDwgButtons();}
+ finally{setDwgBusy(false);}
 }
 
 function motorDialog(d){
@@ -711,7 +758,8 @@ function enableDrag(surface,{frontBounds:bounds,columnGrip:grip,columnGroups:gro
   const d=project.devices.find(d=>d.id===start.id);
   const ids=start.plate&&!start.avr?project.devices.filter(v=>v.columnId===d.columnId&&v.slot===d.slot).map(v=>v.id):[start.id];
   const selector=start.motor?start.motor.selector:start.column?'.layout-drawing svg > :not([data-object]):not([data-plate]):not([aria-hidden])':
-   ids.map(id=>`[data-layout-part="${CSS.escape(id)}"]`).join(',');
+   ids.map(id=>`[data-layout-part="${CSS.escape(id)}"]`).join(',')+
+    (start.plate?`,[data-din-row="${CSS.escape(start.id)}"]`:'');
   for(const element of surface.querySelectorAll(selector)){
    const box=element.getBBox();
    if(start.column&&(box.x<group.x-2||box.x+box.width>group.x+group.width+2))continue;
@@ -851,7 +899,12 @@ function enableDrag(surface,{frontBounds:bounds,columnGrip:grip,columnGroups:gro
   if(change(p=>moveColumn(p,id,index)))surface.querySelector(`.s-COLUMN_GRIP[data-object="${CSS.escape(id)}"]`)?.focus({preventScroll:true});
  });
 }
-function action(a){if(a==='showBus'||a==='showThermal'){view=a==='showBus'?'bus':'thermal';render();return;}if(a==='surveyParameters')return surveyParametersDialog();if(a==='surveyDwg'||a==='surveyDwgSegmented')return downloadSurveyDwg(a==='surveyDwgSegmented');if(a==='fitDrawing')return viewport?.fit();if(a==='doors'){if(sceneMode!=='closed'){sceneMode='closed';render();}else scene?.toggleDoors();return}if(a==='zoomIn'||a==='zoomOut')return viewport?.step(a==='zoomIn'?1.25:.8);if(a==='settings')return settingsDialog();if(a==='reset'){checkpoint();project=currentNewProject();resetDrawingCameras();selected=null;persist();render();toast('Проект сброшен. Предыдущее состояние доступно по кнопке отмены.');return}if(a==='add')return deviceDialog();if(a==='column')return columnDialog();if(a==='auto'){change(p=>autoLayout(p));view='layout';render();return}if(['sheet','front','internal','top'].includes(a)){if(view==='3d')scene?.view(a);else{layoutView=a;render()}return}if(a==='iso'){scene?.view('iso');return}if(['devices','construct','summary'].includes(a)){bomKind=a;render();return}if(a==='dxf')download(view==='scheme'?'Однолинейная схема.dxf':`Компоновка_${layoutView}.dxf`,dxf2d(view==='scheme'?schematic(project):elevation(project,layoutView)),'application/dxf');if(a==='dxf3'){download('НКУ_3D.dxf',dxf3d(project),'application/dxf');toast('DXF готов. Аппараты показаны габаритными контурами, каждая колонна — отдельный блок.')}if(a==='png'&&scene){const link=document.createElement('a');link.href=scene.png();link.download='НКУ.png';link.click()}if(a==='csv'||a==='csvReview')return downloadBom(a==='csvReview');}
+function action(a){if(a==='showBus'||a==='showThermal'){view=a==='showBus'?'bus':'thermal';render();return;}if(a==='surveyParameters')return surveyParametersDialog();if(a==='surveyDwg'||a==='surveyDwgSegmented')return downloadSurveyDwg(a==='surveyDwgSegmented');if(a==='fitDrawing')return viewport?.fit();if(a==='doors'){if(sceneMode!=='closed'){sceneMode='closed';render();}else scene?.toggleDoors();return}if(a==='zoomIn'||a==='zoomOut')return viewport?.step(a==='zoomIn'?1.25:.8);if(a==='settings')return settingsDialog();if(a==='reset'){checkpoint();project={...currentNewProject(),name:project.name};resetDrawingCameras();selected=null;persist();render();toast('Щит очищен. Предыдущее состояние доступно по кнопке отмены.');return}if(a==='add')return deviceDialog();if(a==='column')return columnDialog();if(a==='auto'||a==='layoutFromScheme'){
+ const rebuild=a==='auto'||!project.columns.length;
+ if(rebuild&&project.columns.length&&!confirm('Заново расставить аппараты текущего щита? Ручная компоновка будет заменена.'))return;
+ if(rebuild&&!change(p=>autoLayout(p)))return;
+ view='layout';render();return;
+}if(['sheet','front','internal','top'].includes(a)){if(view==='3d')scene?.view(a);else{layoutView=a;render()}return}if(a==='iso'){scene?.view('iso');return}if(['devices','construct','summary'].includes(a)){bomKind=a;render();return}if(a==='dxf')download(view==='scheme'?'Однолинейная схема.dxf':`Компоновка_${layoutView}.dxf`,dxf2d(view==='scheme'?schematic(project):elevation(project,layoutView)),'application/dxf');if(a==='dxf3'){download('НКУ_3D.dxf',dxf3d(project),'application/dxf');toast('DXF готов. Аппараты показаны габаритными контурами, каждая колонна — отдельный блок.')}if(a==='png'&&scene){const link=document.createElement('a');link.href=scene.png();link.download='НКУ.png';link.click()}if(a==='csv'||a==='csvReview')return downloadBom(a==='csvReview');}
 function showDialog(mode,title,body){dialogMode=mode;$('#dialogTitle').textContent=title;$('#dialogCaption').textContent=mode==='device'||mode==='motor'?'АППАРАТ':mode==='settings'?'ПРОЕКТ':mode==='column'?'КОНСТРУКТИВ':mode==='survey'?'ОПРОСНЫЙ ЛИСТ':'ИСТОЧНИКИ';$('#dialogBody').onchange=null;$('#dialogBody').innerHTML=body;const removable=mode==='device'?project.devices.some(d=>d.id===editing?.id):mode==='column'&&project.columns.some(c=>c.id===editing?.id);$('#deleteDevice').hidden=!removable;$('#deleteDevice').textContent=mode==='column'?'Удалить колонну':'Удалить аппарат';if(!$('#editor').open)$('#editor').showModal();}
 function deviceDialog(d=null,role='feeder',section=1,columnId=null){
  editing=d?clone(d):newDevice(clone(project),role,section);
@@ -1068,6 +1121,7 @@ function readDevice(changed,applyMotor=false){
  if(data.comm&&!supportsIfm({...editing,...data}))data.comm=false;
  if(data.name!==editing.name)editing.autoName=false;
  if(changed==='of')editing.ofManual=true;
+ if(editing.motorChain?.inline)data.orientation='horizontal';
  Object.assign(editing,data);
  applyCardDriveDefaults(editing);
 }
@@ -1101,8 +1155,13 @@ $('#editorForm').onsubmit=e=>{
   if(!change(p=>{
    const d=p.devices.find(q=>q.id===editing.id);
    if(!d)throw Error('Выключатель не найден.');
+   const before=clone(d);
    if(editing.motorChain)d.motorChain=clone(editing.motorChain);
    else delete d.motorChain;
+   if(d.motorChain?.inline){
+    d.orientation='horizontal';d.orientationManual=true;
+    if(editChangesPlacement(before,d,p.settings.form))repositionEditedDevice(p,d,before);
+   }
   }))return;
   selected=editing.id;
  }else if(dialogMode==='device'){
@@ -1136,7 +1195,7 @@ $('#editorForm').onsubmit=e=>{
     if(FAMILIES[d.frame]?.family==='CCB'&&before.orientation!==d.orientation)d.orientationManual=true;
     updateEditedAccessories(p,d,before);
     p.devices[i]=d;
-    if(d.motorChain&&!d.columnId)return autoLayout(p);
+    if(d.motorChain&&!d.columnId&&!d.motorChain.integrated)return p.columns.length?placeAddedDevices(p,[d.id]):autoLayout(p);
     if(d.motorChain?.integrated)return; // applyEngineeringSettings positions QF and plate atomically.
     if(reposition&&p.columns.length)repositionEditedDevice(p,d,before);
     return;
@@ -1148,7 +1207,8 @@ $('#editorForm').onsubmit=e=>{
     p.devices.push(copy);created.push(copy.id);
    }
    if(d.motorChain?.integrated){
-    if(p.devices.some(x=>!x.columnId&&!created.includes(x.id)))autoLayout(p);
+    const pending=p.devices.filter(x=>!x.columnId&&!created.includes(x.id));
+    if(pending.length)p.columns.length?placeAddedDevices(p,pending.map(x=>x.id)):autoLayout(p);
     return;
    }
    const targetColumn=p.columns.find(c=>c.id===d.columnId);
@@ -1161,8 +1221,8 @@ $('#editorForm').onsubmit=e=>{
     }
    }else if(amount===1&&targetColumn&&!isModular(d)&&!targetColumn.sharedIncomers){
     moveDevice(p,created[0],targetColumn.id,0);
-   }else if(p.columns.length)autoLayout(p);
-  }))return;
+   }else if(p.columns.length)placeAddedDevices(p,created);
+  },{keepPlacement:!previous&&d.role==='feeder'&&project.columns.length>0}))return;
   selected=created[0]||d.id;
  }else if(dialogMode==='settings'){
   const {order,...v}=values();
@@ -1200,5 +1260,8 @@ $('#deleteDevice').onclick=()=>{
  if(column)toast(empty?'Пустая колонна удалена.':'Колонна удалена. Аппараты размещены в доступных колоннах.');
 };
 $('#cancelDialog').onclick=$('#closeDialog').onclick=()=>$('#editor').close();$('#settingsButton').onclick=settingsDialog;
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{view=b.dataset.view;render()});$('#projectName').onchange=e=>change(p=>p.name=e.target.value.slice(0,100));$('#save').onclick=()=>{persist();download((project.name||'НКУ')+'.nku.json',serialize(project));toast('Файл проекта сохранён. Его можно открыть позже или перенести на другой компьютер.')};$('#open').onclick=()=>$('#file').click();$('#file').onchange=async e=>{try{const file=e.target.files[0];if(!file)return;if(file.size>5e6)throw Error('Файл больше 5 МБ');const p=parseProject(await file.text());checkpoint();resetDrawingCameras();project=applyEngineeringSettings(activateSmartPolicy(p));if(!policyActive(project)&&project.devices.some(d=>d.role==='incoming'))setScheme(project,project.settings.scheme);selected=null;persist();render();toast('Проект открыт')}catch(e){toast('Проект не открыт: '+e.message)}e.target.value=''};$('#undo').onclick=()=>{if(history.length){project=applyEngineeringSettings(activateSmartPolicy(parseProject(history.pop())));selected=null;persist();render()}};
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{view=b.dataset.view;render()});
+bindWorkspace({get:()=>book,activate,create:currentNewProject,prepare,persist,toast,download,dwg:requestDwg,busy:()=>surveyExporting,setBusy:setDwgBusy});
+$('#undo').onclick=()=>{if(history.length){undoSnapshot();selected=null;persist();render();}};
+if(loadWarning)toast(loadWarning);
 window.addEventListener('error',e=>toast('Ошибка приложения: '+e.message));render();

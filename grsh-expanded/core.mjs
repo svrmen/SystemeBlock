@@ -11,24 +11,25 @@ import {faceDepth,COMMON_FACE_DEPTH} from './plastrons.mjs';
 import {isForeignBomRow} from './order-status.mjs';
 import {selectUlpCord} from './ulp-selection.mjs';
 import {ccbControlPlan} from './smart-remote.mjs';
+import {IO200,ioEnvelope,ioRailWidth} from './smart-io-selection.mjs';
 import * as motorCatalogue from './references.mjs';
 import {modularContactSpan,modularContactBodies,maximumSignalProfile} from './smart-modular.mjs';
 import {hasIfmSelection,remapSmartExtras,smartEquipmentRows,validateSmartProject,usesSmartBscm} from './smart-panel.mjs';
 import {article,accessoryRows,breakingCapacity} from './references.mjs';
 import {transformerBreaker,transformerData} from './power-source.mjs';
 import {FAMILIES,moduleRule,deviceSize,deviceIssues,deviceTripTypes,selectBus,busLabel,busOptions,mountLabel,supportsIfm,supportsIfmTelemetry,ccbLevels} from './catalog.mjs';
-import {DIN_PLATE_HEIGHT,DIN_PLATE_WIDTH,DIN_RAIL_DEPTH,DIN_RAIL_HEIGHT,DIN_WIDTH,isModular,
+import {DIN_ROW_HEIGHT,DIN_PLATE_HEIGHT,DIN_PLATE_WIDTH,DIN_RAIL_DEPTH,DIN_RAIL_HEIGHT,DIN_WIDTH,isModular,
  modularDevice,modularReference,modularSpan,polePitch} from './modular.mjs';
 import {horizontalIntegratedIncomer,mixedAcb1BusWidth,mixedAcb1Feeder,mixedAcb1UsesLeft,stackedAcb1Feeder,
- mountingModules,sharedIncomerLayout,singleIncomerLayout,ifmLayout} from './layout-rules.mjs';
+ mountingModules,sharedIncomerLayout,singleIncomerLayout,ifmLayout,ifmOffset,ifmRailCapacity} from './layout-rules.mjs';
 import {eligibleIncomerHost,eligibleSingleIncomer,horizontalIncomerCable,incomingRow} from './single-incomer-layout.mjs';
 export const MOUNTING_MODULES=mountingModules;
 export const FORMAT='nku-project';
 export function rearTerminal(pos,phase,upper){const styled=pos.d.frame.startsWith('ACB')&&pos.d.poles===3&&pos.d.mount==='drawout',exact=styled&&pos.d.frame==='ACB1'&&pos.d.connection==='H',scaled=styled&&pos.d.frame!=='ACB1',sx=scaled?pos.size[0]/288:1,sy=scaled?pos.size[1]/322:1,sz=scaled?pos.size[2]/334.6878425990718:1;return {x:pos.x+(styled?(-86.5+phase*70)*sx:(phase-(pos.d.poles-1)/2)*pos.size[0]/pos.d.poles),y:pos.y+(styled?(upper?37.0035:-112.9965)*sy:(upper?pos.size[1]/2:-pos.size[1]/2)),z:pos.z+(styled?167.343975*sz:pos.size[2]/2),exact};}
 export {requiresSmart5E,smartTrip,smartMeasurement,smartMeasurementPlan,applySmartMeasurements} from './smart-measurement.mjs';
-import {requiresSmart5E,smartMeasurement} from './smart-measurement.mjs';
+import {requiresSmart5E,smartMeasurement,syncPlainIfm} from './smart-measurement.mjs';
 
-export function createProject(){return {format:FORMAT,version:1,name:'Новый проект НКУ',settings:{smartPanel:false,feederTrip:'',avr:false,busPositionMode:'auto',scheme:'two-tie',ip:'IP31',form:'2b',poles:3,temperature:40,depth:1000,service:'rear',incoming:'top',outgoing:'bottom',mainPosition:'top',mainCurrent:1600,mainPackage:'auto',ventilated:false,icw:50,order:'center',neutral:true},devices:[],columns:[],next:1,notes:''};}
+export function createProject(){return {format:FORMAT,version:1,name:'Новый проект НКУ',settings:{dinRowModules:DIN_ROW_HEIGHT,smartPanel:false,feederTrip:'',avr:false,busPositionMode:'auto',scheme:'two-tie',ip:'IP31',form:'2b',poles:3,temperature:40,depth:1000,service:'rear',incoming:'top',outgoing:'bottom',mainPosition:'top',mainCurrent:1600,mainPackage:'auto',ventilated:false,icw:50,order:'center',neutral:true},devices:[],columns:[],next:1,notes:''};}
 export const clone=v=>JSON.parse(JSON.stringify(v));
 export function nextDeviceName(p,role,section){
  const prefix=role==='feeder'?`QF${section}.`:role==='incoming'?'QFв':'QFс';
@@ -215,6 +216,7 @@ export function applyFeederSelection(p){
  return {changed:changes.length,skipped};
 }
 export function applyDeviceDefaults(p){
+ syncPlainIfm(p);
  if(p.settings.scheme==='one')p.settings.avr=false;
  for(const d of p.devices){
   d.supply??=p.settings.incoming;
@@ -368,6 +370,11 @@ export function fits(p,c,d){
  const others=columnDevices(p,c).filter(x=>x.id!==d.id);
  if(!acceptsDevice(c,d,others))return false;
  const all=[...others,d],{position,spaced}=pack(p,all);
+ if(p.settings.smartPanel&&localIfmOnly(p)){
+  const modules=all.filter(q=>hasIfmSelection(q,p)).length;
+  const reserve=Math.ceil(modules/railCapacityFor(p))*ifmLayout.rowModules;
+  if(position+reserve>MOUNTING_MODULES)return false;
+ }
  return position<=MOUNTING_MODULES&&(!spaced||all.filter(x=>!isModular(x)).length<=16);
 }
 
@@ -504,6 +511,7 @@ function placeSingleIncomer(p,repack){
  const inputs=p.devices.filter(d=>d.role==='incoming');
  const d=inputs.find(device=>device.id===current?.integratedIncomer)??inputs[0];
  if(!d?.columnId&&!current)return false;
+ if(!current&&p.columns.some(c=>c.id===d.columnId&&c.keepSeparateInput))return false;
  if(eligibleSingleIncomer(p,d)){
   const candidates=current?[current,...p.columns.filter(c=>c!==current).reverse()]:[...p.columns].reverse();
   for(const c of candidates){
@@ -544,12 +552,33 @@ export function autoLayout(p){
  for(const d of p.devices)d.columnId=null;
  const compact=ccbInputGroup(p);
  p.settings.mountingLayoutRevision=4;
+ p.settings.dinRowModules=DIN_ROW_HEIGHT;
  if(['3b','4b'].includes(p.settings.form)){for(const d of p.devices)if(FAMILIES[d.frame]?.family==='CCB'&&d.role!=='incoming'&&!d.orientationManual&&!d.motorChain?.directFeed)d.orientation='horizontal';p.settings.individualDoorLayoutRevision=1;}
  if(compact)for(const d of [compact.first,compact.second,compact.tie])d.orientation='vertical';
  applyEngineeringSettings(p);
  const by=(role,s)=>p.devices.filter(d=>d.role===role&&(s===undefined||d.section===s));
  const inputs=s=>by('incoming',s).map(d=>{const c=newColumn(p,'incoming',s,d.frame==='ACB3'?1200:700);c.devices=[d.id];placeRows(p,c);d.slot=12;return c});
- const feeders=s=>{const cs=[];for(const d of by('feeder',s).filter(device=>!device.columnId&&!device.motorChain?.integrated)){let c=cs.find(candidate=>fits(p,candidate,d));if(!c){c=newColumn(p,'feeder',s,d.frame==='ACB3'?1200:700);cs.push(c)}c.devices.push(d.id);placeRows(p,c);if(d.frame.startsWith('ACB'))d.slot=12;}return cs};
+ const feeders=s=>{
+  const cs=[];
+  for(const d of by('feeder',s).filter(device=>!device.columnId&&!device.motorChain?.integrated)){
+   let c=cs.find(candidate=>{
+    if(!fits(p,candidate,d))return false;
+    // On explicit repack only, leave a 3M island for wired motor control
+    // if the IFM row cannot accommodate the minimum output island.
+    if(!p.settings.smartPanel||!localIfmOnly(p))return true;
+    const all=[...columnDevices(p,candidate),d];
+    const count=all.filter(q=>hasIfmSelection(q,p)).length;
+    if(!count||!all.some(q=>q.motor&&ccbControlPlan(p,q)?.automated))return true;
+    const span=ifmOffset(count-1)+ifmLayout.width;
+    const minimum=IO200.SM110204.w+IO200.SM310802.w+IO200.SMTER0100.w;
+    if(ioEnvelope(span+minimum,p.settings.smartReservePct??20).need<=ioRailWidth(candidate.width))return true;
+    return pack(p,all).position+(Math.ceil(count/railCapacityFor(p))+1)*ifmLayout.rowModules<=MOUNTING_MODULES;
+   });
+   if(!c){c=newColumn(p,'feeder',s,d.frame==='ACB3'?1200:700);cs.push(c);}
+   c.devices.push(d.id);placeRows(p,c);if(d.frame.startsWith('ACB'))d.slot=12;
+  }
+  return cs;
+ };
  const shared=sharedInputGroup(p,mainBus(p));
  const a=shared?[placeSharedIncomers(p,shared)]:inputs(1),b=sections(p).length===2?inputs(2):[],f1=feeders(1),f2=sections(p).length===2?feeders(2):[];
  const ties=!compact&&sections(p).length===2?by('tie').map(d=>{const c=newColumn(p,'tie',1,d.frame==='ACB3'?1200:700);c.devices=[d.id];placeRows(p,c);d.slot=12;return c}):[];
@@ -572,7 +601,11 @@ export function setInputSource(project,id,settings){
  if(apply&&source&&settings.selectBreaker&&!choice)throw Error('Для этого ввода нет подтверждённого подбора. Отключите автоподбор, чтобы сохранить источник без смены автомата.');
  const move=choice&&(choice.config.frame!==device.frame||
   moduleRule(choice.config,project.settings.form).m!==moduleRule(device,project.settings.form).m);
- if(choice)Object.assign(device,choice.config,{article:choice.reference.code});
+ if(choice){
+  if(apply&&project.settings.smartAutomationPolicy===2&&requiresSmart5E(choice.config)&&device.plainIfm===undefined)
+   device.plainIfm=device.comm?device.ifmSignals??'both':'off';
+  Object.assign(device,choice.config,{article:choice.reference.code});
+ }
  device.transformerKva=source?.kva??null;
  device.inputLink=settings.inputLink;
  device.supply=settings.supply;
@@ -595,7 +628,71 @@ export function removeColumn(p,id){
  if(!c.devices.length)return applyEngineeringSettings(p);
  return autoLayout(p);
 }
-// Placement targets the user's selected feeder column, never a global auto-layout.
+function preserveDedicatedInput(p){
+ const input=p.devices.find(d=>d.role==='incoming');
+ const former=p.columns.find(c=>c.id===input?.columnId);
+ if(former?.role==='incoming'&&eligibleSingleIncomer(p,input))former.keepSeparateInput=true;
+}
+// Check after accessory/engineering normalization, before committing to browser storage.
+export function assertPlacementRetained(before,after){
+ const byId=new Map(after.devices.map(d=>[d.id,d]));
+ for(const d of before.devices){
+  if(!d.columnId)continue;
+  const now=byId.get(d.id);
+  if(!now||['columnId','slot','lane','orientation'].some(key=>now[key]!==d[key]))
+   throw Error('Добавление потребовало бы переместить '+d.name+'. Прежняя компоновка сохранена. Выберите другую раму.');
+ }
+}
+// Incremental placement uses the same clearance and compatibility checks as a drop.
+// Never pass an occupied column through pack(): its lane and slot numbers belong to the user.
+export function placeAddedDevices(p,ids){
+ if(!p.columns.length)return;
+ preserveDedicatedInput(p);
+ const reserved=ifmPlacement(p).rows;
+ for(const id of ids){
+  const d=p.devices.find(x=>x.id===id);
+  if(!d||d.columnId||d.motorChain?.integrated)continue;
+  const rule=moduleRule(d,p.settings.form),din=isModular(d);
+  const gap=p.settings.form==='2b'&&rule.capacity>1?1:0;
+  const hosts=p.columns.filter(c=>c.section===d.section&&!motorOwner(p,c)&&
+    (c.role===d.role||d.role==='feeder'&&canAddIncomerFeeders(p,c)));
+  let plan;
+  // Fill matching plates across the section before using a new row.
+  for(const join of [true,false]){
+   if(join&&!din&&rule.capacity===1)continue;
+   for(const c of hosts){
+    const others=columnDevices(p,c);
+    if(d.role!=='feeder'&&others.length)continue;
+    if(d.frame==='ACB3'&&c.width<1200)continue;
+    if(!c.mixedAcb1&&others.some(o=>o.frame.startsWith('ACB')!==d.frame.startsWith('ACB')))continue;
+    const seats=join?[...new Set(others.filter(x=>x.id!==c.integratedIncomer&&rowKey(p,x)===rowKey(p,d)).map(x=>x.slot))].sort((a,b)=>a-b):
+      Array.from({length:MOUNTING_MODULES-rule.m+1},(_,i)=>i);
+    for(const slot of seats){
+     if(!join&&others.some(x=>x.slot===slot))continue;
+     if(reserved.some(r=>r.c.id===c.id&&slot-gap<r.slot+ifmLayout.rowModules&&slot+rule.m+gap>r.slot))continue;
+     try{plan=checkMountingPosition(p,d,c,slot,[d]);}
+     catch(error){if(!(error instanceof Error))throw error;continue;}
+     if(din)plan.lane=Math.max(-1,...others.filter(x=>x.slot===plan.s).map(x=>x.lane))+1;
+     break;
+    }
+    if(plan)break;
+   }
+   if(plan)break;
+  }
+  if(plan){commitMountingPosition(p,plan);continue;}
+  const c=newColumn(p,d.role,d.section,d.frame==='ACB3'?1200:700);
+  // Follow the centre/edge order without sorting any of the user's columns.
+  const edges=p.settings.order==='edges'&&!p.columns.some(x=>x.sharedIncomers);
+  const feedersFirst=(d.section===1)!==edges;
+  const next=p.columns.findIndex(x=>columnRank(x)>columnRank(c)||
+   (x.section===d.section&&x.role==='incoming'&&d.role==='feeder'&&feedersFirst));
+  p.columns.splice(next<0?p.columns.length:next,0,c);
+  c.devices=[id];placeRows(p,c);
+  if(d.frame.startsWith('ACB'))d.slot=12;
+ }
+ normalizeColumns(p);
+}
+
 // Dry-run the whole batch against the same constraints as manual movement first.
 export function placeInSelectedColumn(p,columnId,ids){
  const c=p.columns.find(x=>x.id===columnId);
@@ -626,6 +723,7 @@ export function placeInSelectedColumn(p,columnId,ids){
   slots.push(plan.s);
   commitMountingPosition(trial,plan);
  }
+ preserveDedicatedInput(p);
  ids.forEach((id,index)=>moveDevice(p,id,columnId,slots[index]));
  return slots;
 }
@@ -687,7 +785,9 @@ function checkMountingPosition(p,d,c,slot,members,plate=false){
  const input=others.find(x=>x.id===c.integratedIncomer);
  if(input&&input.orientation!=='horizontal'&&(input.supply==='top'?s<input.slot+moduleRule(input,p.settings.form).m:s+rule.m>input.slot))
   throw Error('Эта зона нужна для ввода кабеля и подключения вводного автомата.');
- if(others.some(x=>!isModular(x)&&x.slot!==s&&(compact||moduleRule(x,p.settings.form).capacity>1)&&
+ // A complete DIN plate includes the margins used by pack(). Keep
+ // the original snap clearance when dropping an individual breaker.
+ if(!(plate&&din)&&others.some(x=>!isModular(x)&&x.slot!==s&&(compact||moduleRule(x,p.settings.form).capacity>1)&&
   s<x.slot+moduleRule(x,p.settings.form).m+1&&s+rule.m+1>x.slot))
   throw Error('Для подключения оставьте между рядами минимум 1М');
  const overlaps=others.filter(x=>s<x.slot+moduleRule(x,p.settings.form).m&&s+rule.m>x.slot);
@@ -700,6 +800,15 @@ function checkMountingPosition(p,d,c,slot,members,plate=false){
  }else if(overlaps.length+members.length>rule.capacity)throw Error('Занятое место: выберите свободный ряд');
  const occupied=new Set(overlaps.map(x=>x.lane));let lane=0;
  while(occupied.has(lane))lane++;
+ if(p.settings.smartPanel&&localIfmOnly(p)&&all.some(q=>hasIfmSelection(q,p))){
+  // Test the target with the moved members already in place. A drop must
+  // not silently evict either its own IFM or another breaker's whole rail.
+  const ids=new Set(members.map(q=>q.id));
+  const trial={...p,columns:p.columns.map(q=>({...q,devices:q.devices.filter(id=>!ids.has(id)).concat(q===c?[...ids]:[])})),
+   devices:p.devices.map(q=>ids.has(q.id)?{...q,columnId:c.id,slot:s}:q)};
+  const missing=ifmPlacement(trial).unplaced.filter(q=>q.columnId===c.id);
+  if(missing.length&&missing.length>ifmPlacement(p).unplaced.filter(q=>q.columnId===c.id).length)throw Error(ifmSpaceError);
+ }
  return {d,c,s,lane,members,integrated,plate,mixed};
 }
 
@@ -825,6 +934,12 @@ export function deviceDragPlan(p,d,c,slot,plate=false,{snap=true}={}){
   catch(e){return {d,c,s,error:e.message};}
  };
  const initial=plate||!snap?checked(slot):deviceDropPlan(p,d,c,slot);
+ if(!cross&&snap&&initial.error===ifmSpaceError){
+  for(let offset=1;offset<=ifmLayout.rowModules;offset++)for(const s of [slot-offset,slot+offset]){
+   const next=checked(s);
+   if(!next.error&&next.s!==d.slot)return next;
+  }
+ }
  if(!initial.error||!snap||!cross||d.role!=='feeder'||d.section!==c.section||
    !Number.isFinite(slot)||d.motorChain?.integrated||motorOwner(p,c)||c.role!=='feeder'&&!canAddIncomerFeeders(p,c))return initial;
  const rows=Array.from({length:MOUNTING_MODULES},(_,i)=>i);
@@ -1047,7 +1162,8 @@ export function placements(p){
      railX+=span;
      continue;
     }
-    const x=rule.capacity>1&&!d.motorChain?.integrated&&d.id!==c.integratedIncomer?left+100+size[0]/2+d.lane*size[0]:left+c.width*(index+.5)/row.length;
+    const x=d.motorChain?.inline?left+c.width/2-150:
+     rule.capacity>1&&!d.motorChain?.integrated&&d.id!==c.integratedIncomer?left+100+size[0]/2+d.lane*size[0]:left+c.width*(index+.5)/row.length;
     // Change the placement itself so terminal positions, copper paths, 2D
     // projections and all 3D representations use the same depth.
     const board=d.motorChain?.integrated&&d.columnId===c.id&&d.role==='feeder'&&
@@ -1160,10 +1276,15 @@ export function separateAvrPlan(p){
  }
  return {reason:'АВР не размещён: освободите 9М (450 мм) подряд в одной вводной колонне.'};
 }
+// Existing legacy projects retain the section-wide fallback unless explicitly changed.
+const localIfmOnly=p=>!(p.settings.smartRemoteIfm??(p.settings.smartRtuMode!=='column'));
+const railCapacityFor=p=>p.settings.smartPanel&&p.settings.smartRtuMode==='column'?
+ ifmRailCapacity(p.settings.smartReservePct??20):ifmLayout.groupCapacity;
+const ifmSpaceError='В колонне не остаётся 3М для собственной рейки IFM. Освободите место или разрешите вынос IFM в настройках умного щита.';
 export function ifmPlacement(p,avrPanel=separateAvrPlan(p)){
  const enabled=p.devices.filter(d=>hasIfmSelection(d,p)),rows=[],unplaced=[];
  if(!enabled.length)return {rows,unplaced};
- const {rowModules,rowCapacity}=ifmLayout,lowest=MOUNTING_MODULES-rowModules;
+ const {rowModules}=ifmLayout,rowCapacity=railCapacityFor(p),lowest=MOUNTING_MODULES-rowModules;
  const slots=[lowest,0,...Array.from({length:lowest-1},(_,i)=>lowest-1-i)];
  const occupied=new Map();
  for(const c of p.columns){
@@ -1177,24 +1298,35 @@ export function ifmPlacement(p,avrPanel=separateAvrPlan(p)){
   if(c.id===avrPanel?.columnId)intervals.push([avrPanel.slot,avrPanel.slot+avrPanel.modules]);
   occupied.set(c,intervals);
  }
- for(const d of enabled){
-  const origin=p.columns.findIndex(c=>c.id===d.columnId);
-  if(origin<0){unplaced.push(d);continue;}
-  const candidates=p.columns.map((c,index)=>({c,distance:Math.abs(index-origin)}))
-   .filter(({c})=>c.section===d.section&&!motorOwner(p,c)&&!directAcbFeeder(p,c)).sort((a,b)=>a.distance-b.distance);
-  let placed=false;
-  for(const {c} of candidates){
+ const order=new Map(p.columns.map((c,i)=>[c.id,i])),pending=[];
+ const hosts=p.columns.filter(c=>!motorOwner(p,c)&&!directAcbFeeder(p,c));
+ // Fill each home panel first. Physical sequence, not creation order, sets the
+ // sequence of the one-to-one cords. Do not sort the project device array.
+ enabled.sort((a,b)=>(order.get(a.columnId)??Infinity)-(order.get(b.columnId)??Infinity)||a.slot-b.slot||a.lane-b.lane);
+ function place(d,c){
+   if(!c||c.section!==d.section)return false;
    const existing=rows.find(row=>row.c===c&&row.devices.length<rowCapacity);
-   if(existing){existing.devices.push(d);placed=true;break;}
+   if(existing){existing.devices.push(d);return true;}
    const intervals=occupied.get(c);
    const slot=slots.find(s=>intervals.every(([from,to])=>s+rowModules<=from||s>=to));
-   if(slot===undefined)continue;
+   if(slot===undefined)return false;
    intervals.push([slot,slot+rowModules]);
    rows.push({c,slot,devices:[d]});
-   placed=true;
-   break;
-  }
-  if(!placed)unplaced.push(d);
+   return true;
+ }
+ for(const d of enabled)if(!place(d,hosts.find(c=>c.id===d.columnId)))pending.push(d);
+ for(const d of pending){
+  const origin=order.get(d.columnId);
+  const distance=c=>Math.abs(order.get(c.id)-origin);
+  if(origin==null||localIfmOnly(p)||![...hosts].sort((a,b)=>distance(a)-distance(b)).some(c=>place(d,c)))unplaced.push(d);
+ }
+ // In an IFM-only panel keep the right side clear for the gateway uplink.
+ // Mixed panels need the left side for the dry contact fan.
+ if(p.settings.smartRtuMode==='column')for(const row of rows){
+  const middle=row.devices.some(d=>d.slot>row.slot);
+  if(row.devices.every(d=>d.columnId===row.c.id)&&row.devices.some(d=>d.slot<row.slot)&&
+    (middle||!columnDevices(p,row.c).some(d=>isModular(d)||d.frame==='SD'||d.motor||d.smartTuWired)))
+   row.devices.sort((a,b)=>Number(a.slot>row.slot)-Number(b.slot>row.slot)||b.slot-a.slot||a.lane-b.lane);
  }
  return {rows,unplaced};
 }
@@ -1233,13 +1365,20 @@ for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)c
    const center=mainFrameX(c)+c.width/2;
    if(!plateRows.has(key)){
     plateRows.add(key);
-    box('plate',c.id,center,y,rear+DIN_RAIL_DEPTH+1.5,DIN_PLATE_WIDTH,DIN_PLATE_HEIGHT,3,{modular:true});
-    box('dinRail',c.id,center,y,rear+DIN_RAIL_DEPTH/2,DIN_WIDTH,DIN_RAIL_HEIGHT,DIN_RAIL_DEPTH);
+    box('plate',c.id,center,y,rear+DIN_RAIL_DEPTH+1.5,DIN_PLATE_WIDTH,DIN_PLATE_HEIGHT,3,{modular:true,rowDeviceId:d.id});
+    box('dinRail',c.id,center,y,rear+DIN_RAIL_DEPTH/2,DIN_WIDTH,DIN_RAIL_HEIGHT,DIN_RAIL_DEPTH,{rowDeviceId:d.id});
    }
    box('device',d.id,x,y,z,...size,{frame:d.frame,poles:d.poles,orientation:'vertical',mount:d.mount,modular:true,modularContacts:pos.modularContacts});
    continue;
   }
   const plateZ=Math.max(...mountPoses.filter(q=>q.c.id===c.id&&q.y===y).map(q=>q.z+(q.d.frame==='CCB250'&&q.d.poles===3?124.85:q.size[2])/2))+1.5;
+  if(d.motorChain?.inline){
+   const km=d.motorChain.contactor,kmX=x+200,plane=plateZ-1.5;
+   plateRows.add(key);
+   box('plate',d.id,x+150,y,plateZ,600,150,3,{rowDeviceId:d.id});
+   box('dinRail',d.id,kmX,y,plane-DIN_RAIL_DEPTH/2,35,150,DIN_RAIL_DEPTH,{rowDeviceId:d.id});
+   box('inlineKM',d.id,kmX,y,plane-DIN_RAIL_DEPTH-km.d/2,km.h,km.w,km.d,{ref:km.ref});
+  }
   if(!plateRows.has(key)){plateRows.add(key);if(rule.capacity>1){const center=mainFrameX(c)+c.width/2;box('plate',d.id,center,y,plateZ,c.width-70,size[1]+30,3);for(const side of [-1,1])box('plate',d.id,center+side*(c.width/2-70),y,plateZ,70,size[1]+160,3);}else box('plate',d.id,mainFrameX(c)+c.width/2,y,plateZ,c.width-70,d.orientation==='horizontal'?slotHeight:slotHeight-8,3);}if(plateZ-1.5-rear>.01)for(const side of [-1,1])box('plate',d.id,x+side*size[0]*.3,y,(rear+plateZ-1.5)/2,12,size[1]*.6,plateZ-1.5-rear,{mountSpacer:true});box('device',d.id,x,y,z,...size,{frame:d.frame,poles:d.poles,orientation:d.orientation,role:d.role,mount:d.mount});if(d.upstream)box('upstream',d.id,x,y+size[1]/2+75,z,150,100,100);
  }
  const avrPanel=separateAvrPlan(p),communications=ifmPlacement(p,avrPanel);
@@ -1247,7 +1386,7 @@ for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)c
   const center=mainFrameX(c)+c.width/2,y=1900-(slot+ifmLayout.rowModules/2)*50;
   box('plate',c.id,center,y,281.5,DIN_PLATE_WIDTH,DIN_PLATE_HEIGHT,3,{communication:true});
   box('dinRail',c.id,center,y,280-DIN_RAIL_DEPTH/2,DIN_WIDTH,DIN_RAIL_HEIGHT,DIN_RAIL_DEPTH,{communication:true});
-  devices.forEach((d,i)=>box('ifm',c.id,center-DIN_WIDTH/2+(i+.5)*ifmLayout.width,y,280-DIN_RAIL_DEPTH-ifmLayout.depth/2,
+  devices.forEach((d,i)=>box('ifm',c.id,center-DIN_WIDTH/2+ifmOffset(i)+ifmLayout.width/2,y,280-DIN_RAIL_DEPTH-ifmLayout.depth/2,
    ifmLayout.width,ifmLayout.height,ifmLayout.depth,{deviceId:d.id,label:d.name}));
  }
  // Cable route envelopes are illustrative; electrical cable sizing is separate.
@@ -1582,7 +1721,7 @@ export function buildCabinetView(p,model=buildGeometry(p),{reviewBranches=false,
 export function issues(p){const a=planRisers(p).problems;for(const s of sections(p)){const n=p.devices.filter(d=>d.role==='incoming'&&d.section===s).length;if(n!==requiredInputs(p,s))a.push(`Секция ${s}: нужно ${requiredInputs(p,s)} вводных аппарата, добавлено ${n}`)}if(sections(p).length===2&&p.devices.filter(d=>d.role==='tie').length!==1)a.push('Добавьте один секционный аппарат');const bus=mainBus(p);if(!bus||!bus.adequate)a.push('Пакет главных шин не обеспечивает заданный ток при выбранной температуре/IP');for(const d of p.devices){a.push(...deviceIssues(d).map(s=>d.name+': '+s));if(!d.columnId)a.push(d.name+': не размещён');if(d.upstream)a.push(d.name+': монтаж аппарата перед автоматом и разделение требуют проверки');}for(const c of p.columns){if((c.devices.length||!motorOwner(p,c))&&(c.sharedIncomers||c.role==='feeder'&&!directAcbFeeder(p,c)&&!isDirectMotorFeed(p,motorOwner(p,c),c))&&!verticalBus(p,c))a.push(c.id+': ток превышает таблицу вертикальных шин');if(columnDevices(p,c).some(d=>d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))a.push(c.id+': превышена монтажная высота')}
  a.push(...motorIssues(p));
  const avrIssue=separateAvrPlan(p)?.reason;if(avrIssue)a.push(avrIssue);
- for(const d of ifmPlacement(p).unplaced)a.push(d.name+' · IFM: нет места на отдельной DIN-рейке в этой секции.');
+ for(const d of ifmPlacement(p).unplaced)a.push(d.name+(localIfmOnly(p)?' · IFM: освободите 3М в колонне аппарата для отдельной DIN-рейки.':' · IFM: нет места на отдельной DIN-рейке в этой секции.'));
  if(p.settings.mainPosition==='bottom')a.push('Нижние главные шины: нужны дополнительные перегородки 2b; проверить нагрев аппаратов выше шин (B-8)');a.push('Стойкость при КЗ и комплект шинодержателей проверяются отдельно от токового подбора');a.push('Маршруты подключения к выводам аппаратов требуют монтажной привязки; отходящие перемычки и PE ещё не рассчитаны');return a;}
 function equipmentRows(p) {
  const rows=[];
@@ -1591,7 +1730,7 @@ function equipmentRows(p) {
   for(const a of placements(p))poses.set(a.d.id,a);
   for(const {c,slot,devices} of ifmPlacement(p).rows){
    const y=1900-(slot+ifmLayout.rowModules/2)*50,left=mainFrameX(c)+c.width/2-DIN_WIDTH/2;
-   for(const [i,d] of devices.entries())ifmSlots.set(d.id,{x:left+(i+.5)*ifmLayout.width,y});
+   for(const [i,d] of devices.entries())ifmSlots.set(d.id,{x:left+ifmOffset(i)+ifmLayout.width/2,y});
   }
  }
  const ulpTerms=[];
@@ -1671,7 +1810,8 @@ function equipmentRows(p) {
   rows.push({ref:'SPC-TERMOD',name,summaryName:name,qty,unit:'упак.',position:ulpTerms.join(', '),key:'["article","SPC-TERMOD","упак."]',
    source:'Каталог CCB, PDF 21 и 92: '+ulpTerms.length+' IFM, по одному терминатору в свободный разъём ULP. Это не терминатор RS-485.'});
  }
- for(const {c,devices} of ifmPlacement(p).rows){
+ for(const {c,devices:modules} of ifmPlacement(p).rows)for(let start=0;start<modules.length;start+=ifmLayout.groupCapacity){
+  const devices=modules.slice(start,start+ifmLayout.groupCapacity);
   const name='Линия питания IFM 24 В DC · '+devices.length+' мод., '+(devices.length*30)+' мА для IFM';
   rows.push({ref:'Уточнить',name,summaryName:name,qty:1,unit:'цепь',position:c.id,source:'Общий источник допускается по расчёту. Ток IFM указан без нагрузок BSCM/5E и без резерва. Проверить питание и согласование групп.',
    key:JSON.stringify(['ifm-power',c.id,devices.map(d=>d.id)]),orderConfirmed:false});
@@ -1727,6 +1867,9 @@ export function bom(p,kind){
    if(isModular(d)){
     add('',c.id+' · плата 600 × 150 мм для модульных аппаратов',1,'шт','Blokset.SB config · 3М');
     add('',c.id+' · DIN-рейка 35 мм, 432 мм',1,'шт',rule.source);
+   }else if(d.motorChain?.inline){
+    add('',c.id+' · общая плата 600 × 150 мм для QF и KM',1,'шт',rule.source);
+    add('',c.id+' · вертикальная DIN-рейка 35 мм, 150 мм',1,'шт',rule.source);
    }else add(rule.plate,c.id+' · монтажная плата '+d.frame+' / '+rule.m+'M',1,'шт',rule.source);
   }
  }
@@ -1758,6 +1901,12 @@ export function bom(p,kind){
 export function serialize(p){return JSON.stringify(p,null,2);}
 function validCompartments(values){return values===undefined||Boolean(values&&typeof values==='object'&&!Array.isArray(values)&&Object.entries(values).every(([key,value])=>Object.hasOwn(compartmentChoices,key)&&compartmentChoices[key].includes(value)));}
 export function parseProject(raw){if(raw.length>5e6)throw Error('Файл слишком большой');const p=JSON.parse(raw);if(p.format!==FORMAT||p.version!==1)throw Error('Неизвестный формат проекта');if(!p.settings||!Array.isArray(p.devices)||!Array.isArray(p.columns)||p.devices.length>1000)throw Error('Повреждённая структура');validateSmartProject(p);const ids=new Set(),placed=new Set();for(const d of p.devices){if(!d.id||ids.has(d.id)||!FAMILIES[d.frame]||!(isModular(d)?[1,2,3,4].includes(d.poles)&&modularReference(d):[3,4].includes(d.poles))||!Number.isFinite(d.rating)||!Number.isFinite(d.slot))throw Error('Некорректный аппарат');ids.add(d.id)}const cs=new Set();for(const c of p.columns){if(cs.has(c.id)||![700,1200].includes(c.width)||!compartmentChoices.busLeft.includes(c.busLeft)||!compartmentChoices.busRight.includes(c.busRight)||!compartmentChoices.cable.includes(c.cable)||!compartmentChoices.cableLeft.includes(c.cableLeft??0)||!validCompartments(c.compartments)||!Array.isArray(c.devices))throw Error('Некорректная колонна');cs.add(c.id);for(const id of c.devices){if(!ids.has(id)||placed.has(id)||p.devices.find(d=>d.id===id).columnId!==c.id)throw Error('Повреждены связи размещения');placed.add(id)}}for(const d of p.devices)if(d.columnId&&!placed.has(d.id))throw Error('Колонна аппарата отсутствует');if(![600,1000].includes(p.settings.depth)||!['one','two-one','two-tie','three-tie'].includes(p.settings.scheme))throw Error('Некорректные параметры');assertMotorChains(p);applyDeviceDefaults(p);syncMotorColumns(p);p.next=Math.max(Number(p.next)||1,...[...ids,...cs].map(s=>(Number(s.slice(1))||0)+1));normalizeColumns(p);if(p.columns.length&&p.settings.mountingLayoutRevision!==4)autoLayout(p);if(p.devices.some(d=>d.columnId&&d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))autoLayout(p);if(overfilledModularRails(p))repackModularRails(p);if(['3b','4b'].includes(p.settings.form)&&(p.settings.individualDoorLayoutRevision!==1||p.devices.some(d=>FAMILIES[d.frame]?.family==='CCB'&&d.role!=='incoming'&&!d.orientationManual&&!d.motorChain?.directFeed&&d.orientation!==(d.role==='tie'&&ccbInputGroup(p)?'vertical':'horizontal'))))autoLayout(p);
+ // Old slots describe the top of a 7M envelope. Keep the physical rail
+ // centre fixed when opening those layouts, including manually spaced rows.
+ if(p.settings.dinRowModules==null&&p.settings.mountingLayoutRevision===4){
+  for(const d of p.devices)if(isModular(d)&&d.columnId)d.slot+=(7-DIN_ROW_HEIGHT)/2;
+ }
+ p.settings.dinRowModules=DIN_ROW_HEIGHT;
  p.settings.order??='center';
  if(p.columns.length&&p.settings.order==='edges'&&ccbInputGroup(p)&&!p.settings.compactEdgeOrderRevision){
   arrangeIncomerColumns(p);
