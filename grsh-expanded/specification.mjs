@@ -216,13 +216,19 @@ export function specificationRows(project){
 export function specificationPrintRows(project,spec=specificationRows(project)){
  const result=[];
  const rank=Object.keys(specificationCategories);
+ const alternate=project.settings.smartPanel&&project.smartExtras?.some(e=>e.active!==false&&['b107','b159'].includes(e.type)&&
+  ['auto',e.id].includes(project.settings.smartAvrController??'auto'));
+ const avr=!alternate&&project.settings.avr&&project.settings.scheme!=='one'&&/^(?:Systeme\s*PLC(?:\s*(?:SR[12]|S250))?)?$/i.test(text(project.survey?.avrType));
+ const items=[...spec.rows,...spec.issues,...spec.materials];
+ if(avr)items.push({name:'АВР SystemePLC',category:'equipment',qty:1,unit:'компл.',designation:'',section:'rows',status:'engineering',avrKit:true});
  for(const category of rank){
   let seq=0;
-  for(const item of [...spec.rows,...spec.issues,...spec.materials]){
+  for(const item of items){
    if(item.category!==category||!positive(item.qty)||!item.unit)continue;
    const assembly=category==='construct'&&item.section==='materials';
    const ref=item.ref||item.candidateRef||'';
-   if(!assembly&&!ref)continue;
+   if(avr&&ref==='ZR2PP11BD'&&/АВР/.test(item.name))continue;
+   if(!assembly&&!item.avrKit&&!ref)continue;
    const allowedCt=item.measurementCt===true&&item.manufacturer==='DEKraft'&&ctByRef.has(ref)&&category==='smart';
    if(item.section==='issues'&&(item.status!=='engineering'||!ownSku(ref)&&!allowedCt))continue;
    if(item.section==='issues'&&(/^SPC-(?:MCOM-BOX|MA[23]-)/iu.test(ref)||/несовместим|не совместим/iu.test(item.reason)))continue;

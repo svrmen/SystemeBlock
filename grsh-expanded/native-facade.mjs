@@ -293,10 +293,8 @@ function dinRail(g,x,y,length=DIN_WIDTH){
  addBlock(g,'Din rail',x,y,{angle:-90,sy:length/1600,layer:'NKU_DIN_RAIL'});
 }
 
-function avrPanel(g,project,x,y,width,doors,labels,caption,inside=false){
+function avrPanel(g,x,y,width,caption){
  const plateX=x+(width-600)/2,center=x+width/2;
- // Both 2→1 assemblies use disjoint door and backplate layers.
- if(!caption||inside){
  for(let row=0;row<3;row++){
   addBlock(g,'MP_Mf_3M',plateX,y+row*150,{layer:'NKU_AVR_INTERNAL'});
   dinRail(g,plateX+84,y+75+row*150);
@@ -314,21 +312,45 @@ function avrPanel(g,project,x,y,width,doors,labels,caption,inside=false){
  devices('NSYTRAABV35',2,[84,141.5,196,341.5]);
  devices('PK-101-02',2,[93.5,117.5]);
  for(const [name,at] of [['MC1D09-38',151],['MAFN22',151],['SM3PWR2',205.5],['SM252',239.5],['SM3D',273.5],['SM3D',307.5]])devices(name,2,[at]);
+ g.avrFace={x,y,width,center,caption};
+}
+
+// The HMI block origin is at the bottom centre (204 x 145 mm front).
+function avrFront(g,project){
+ const {x,y,width,center,caption}=g.avrFace;
+ const {left,top:origin}=g.frontBounds,top=origin+100;
+ const title='АВР · '+(caption||avrControllerName(project));
+ g.text(center,top+49,title,26,'AVR_LABEL',null,true);
+ const control=(name,at,offset)=>addBlock(g,name,center+at,top+offset,{layer:'NKU_AVR_FRONT'});
+ for(const [i,name] of ['XB4BVM4','XB4BVM5','XB4BVM4','XB4BVM3','XB4BVM5','XB4BVM4','XB4BVM3','XB4BVM5','XB4BVM4','XB4BVM3'].entries())control(name,-117+i*35,105);
+ for(let i=0;i<6;i++)control(i%2?'XB4BA21':'XB4BA42',23+i*35,165);
+ control('XB4BD25',-190,105);
+ control('XB4BD25',-190,165);
+
+ const targets=[];
+ const air=project.devices.some(d=>['incoming','tie'].includes(d.role)&&d.frame.startsWith('ACB'));
+ for(const c of project.columns){
+  let at=left+c.x;
+  for(const [w,part] of frameParts(c)){
+   if(part==='cable'&&w>=400)targets.push({x:at+w/2,y:origin+875,rank:air?1:0});
+   at+=w;
+  }
  }
- const drawFace=(withDoor=true)=>{
-   if(caption&&inside)return;
-   if(withDoor)addBlock(g,width===700?'Door W700_9M':'Door W1200_10M',x,y,
-   {state:width===700?'9M':'Door',sy:width===700?1:.9});
-  const control=(name,at,offset)=>addBlock(g,name,center+at,y+offset,{layer:'NKU_AVR_FRONT'});
-  for(const [i,name] of ['XB4BVM4','XB4BVM5','XB4BVM4','XB4BVM3','XB4BVM5','XB4BVM4','XB4BVM3','XB4BVM5','XB4BVM4','XB4BVM3'].entries())control(name,-117+i*35,105);
-  for(let i=0;i<6;i++)control(i%2?'XB4BA21':'XB4BA42',23+i*35,165);
-  control('XB4BD25',-190,105);
-  control('XB4BD25',-190,165);
-  control('HMISGU70',0,373);
-  };
-  doors.push(drawFace);
-  labels.push([center,y+(caption&&inside?300:53),caption?'АВР · '+caption:avrControllerName(project),27,'AVR_LABEL',null,true]);
-  return drawFace;
+ for(const door of g.shapes){
+  if(door.type!=='insert'||door.x!==x)continue;
+  const match=door.name.match(/^Door W(?:700|1200)_(\d+)M(?: - 5M Top-Bottom)?$/);
+  const height=match?Number(match[1])*50:door.name==='Door_V700_4M_HB Bottom'?200:
+   door.name.startsWith('Door_V700_8M_HB - ')?400:0;
+  if(height<200||door.y<top+200||door.y<y+450&&door.y+height>y)continue;
+  const cy=door.y+height/2;
+  if(g.shapes.some(s=>s.layer==='APPARATUS_MARK'&&Math.abs(s.x-center)<width/2&&Math.abs(s.y-cy)<height/2))continue;
+  targets.push({x:center,y:cy+72.5,rank:(air?0:2)+(height<250?2:0)});
+ }
+ const score=t=>t.rank*1e5+Math.abs(t.x-center)+Math.abs(t.y-origin-1050);
+ const target=targets.filter(t=>!(g.pmMeters??[]).some(m=>t.x+115>m.x&&t.x-115<m.x+m.w&&t.y>m.y&&t.y-160<m.y+m.h))
+  .sort((a,b)=>score(a)-score(b))[0];
+ if(target)addBlock(g,'HMISGU70',target.x,target.y,{layer:'NKU_AVR_FRONT'});
+ else throw Error('Для HMI АВР нет свободной двери. Добавьте кабельный отсек 400 мм.');
 }
 
 function nativeRows(installed,bottom){
@@ -420,7 +442,7 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
  const mainTop=top+100,mainBottom=top+2100;
  const incomer=c.role==='incoming'&&rows.length===1&&rows[0].acb&&c.width===700;
  const distributionFeeder=c.role==='feeder'&&Boolean(c.distributionSide);
- let startFill=mainTop,endFill=mainBottom,avrBounds,drawAvr;
+ let startFill=mainTop,endFill=mainBottom,avrBounds;
  if(c.width===700&&(!rows.length||rows[0].top>=mainTop+200)){
   const shape=trace(start,mainTop,700,400);
   if(shape.rows===2&&(!rows.length||rows[0].top>=mainTop+400)){
@@ -444,7 +466,7 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
  if(avr&&(c.sharedIncomers||avr.columnId)){
   const y=mainTop+200+(c.sharedIncomers?c.avrSlot:avr.slot)*50;
   if(y>=startFill&&y+450<=endFill&&!reserved.some(([a,b])=>y+450>a&&y<b)){
-   drawAvr=avrPanel(g,project,start,y,c.width,doors,labels,avr.label,avr.inside);
+   avrPanel(g,start,y,c.width,avr.label);
    avrBounds=[y,y+sharedIncomerLayout.avrModules*50];
    reserved.push(avrBounds);
    reserved.sort((a,b)=>a[0]-b[0]);
@@ -463,7 +485,7 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
    }
   }
   if(at>=startFill&&at+450<=endFill){
-   avrPanel(g,project,start,at,c.width,doors,labels);
+   avrPanel(g,start,at,c.width);
    avrBounds=[at,at+450];
    reserved.push(avrBounds);
    reserved.sort((a,b)=>a[0]-b[0]);
@@ -472,13 +494,6 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
  if(incomerCutaway&&reserved.every(([from,to])=>from>=mainTop+200&&to<=mainBottom-200)){
   if(!avr?.inside)addBlock(g,'Door W700_32M_2',start,mainTop+200);
   capDoor(g,start,mainBottom-200,'Bottom',trace);
-  if(avrBounds){
-   if(avr?.columnId)drawAvr(false);
-   else{
-    const y=c.sharedIncomers?avrBounds[0]+373:mainTop+400;
-    addBlock(g,'HMISGU70',center,y,{layer:'NKU_AVR_FRONT'});
-   }
-  }
   return;
  }
  if(cutaway){
@@ -654,6 +669,7 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false,includ
  // mode consume the same projection as an anchor, not a second insert.
  if(!showAutomationInternal)for(const meter of g.pmMeters??[])drawMeter(g,meter);
  for(const label of labels)g.text(...label);
+ if(g.avrFace&&!showAutomationInternal)avrFront(g,project);
  addCopper(g,model,planTop);
  for(const c of project.columns){
   let x=left+c.x;
