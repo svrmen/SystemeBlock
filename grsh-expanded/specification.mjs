@@ -227,7 +227,7 @@ export function specificationPrintRows(project,spec=specificationRows(project)){
    if(item.category!==category||!positive(item.qty)||!item.unit)continue;
    const assembly=category==='construct'&&item.section==='materials';
    const ref=item.ref||item.candidateRef||'';
-   if(avr&&ref==='ZR2PP11BD'&&/АВР/.test(item.name))continue;
+   if(avr&&['ZR2PP11BD','SM252MESC'].includes(ref)&&/АВР/.test(item.name))continue;
    if(!assembly&&!item.avrKit&&!ref)continue;
    const allowedCt=item.measurementCt===true&&item.manufacturer==='DEKraft'&&ctByRef.has(ref)&&category==='smart';
    if(item.section==='issues'&&(item.status!=='engineering'||!ownSku(ref)&&!allowedCt))continue;

@@ -1,3 +1,4 @@
+import {releaseIn} from './catalog.mjs';
 // Engineering estimate of losses, not a temperature-rise verification or a cable sizing method.
 import {applyReserve,reserveRoutes} from './thermal-reserve.mjs';
 import {buildGeometry, clone, columnWidth, mainBus, placements} from './core.mjs';
@@ -51,7 +52,7 @@ function sdFamily(d,rated){
  return new Set(found.map(([,a])=>a[3])).size===1?found.map(([,a])=>a):[];
 }
 export function lossReference(d,custom={}){
- const ref=article(d)?.code||'', rated=nominal(d), poles=d.poles, flags=[];
+ const ref=article(d)?.code||'', rated=nominal({...d,tripRating:releaseIn(d)}), poles=d.poles, flags=[];
  const acb=d.frame.startsWith('ACB'),ccb=d.frame.startsWith('CCB'),breaker=d.kind==='breaker';
  const exact=read(WATTS,ref);
  const sd=!ref?sdFamily(d,rated):[];
@@ -91,7 +92,7 @@ export function lossReference(d,custom={}){
  if(!ref&&override===null&&!sd.length)flags.push('Нет точного артикула');
  if(ratedW===null||!rated)flags.push('Нет Pном или активного R');
  if(mode==='resistance'&&poles===2&&ref.match(/^[CS]9D/))flags.push('Для 1P+N принято одинаковое R фазного и нейтрального полюсов');
- return {ref,rated,ratedW,source,mode,rMohm,rSource,rWatts,bookW,catalogW,tableCell,catalogSource,signature,flags,conflict};
+ return {ref,rated:nominal(d),lossRating:rated,ratedW,source,mode,rMohm,rSource,rWatts,bookW,catalogW,tableCell,catalogSource,signature,flags,conflict};
 }
 const categoryModes=['category2','reserve1','reserve2'];
 const isCategory=t=>categoryModes.includes(t.mode);
@@ -289,7 +290,7 @@ function operatingState(p,t,issues){
   const acb=r.frame.startsWith('ACB')&&r.mode!=='resistance';
   if(acb&&a[3]>0)r.flags.push('Для ACB ток N учтён как дополнительный фазный ток');
   const effectivePoles=acb?3:r.poles;
-  r.w=r.ratedW*sq(a)/(effectivePoles*r.rated**2);
+  r.w=r.ratedW*sq(a)/(effectivePoles*(r.lossRating??r.rated)**2);
  }
  return {devices,sections};
 }

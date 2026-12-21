@@ -25,25 +25,28 @@ function counts(values){
 // Manufacturer's album, page 15: 2 incomers, bus tie, no genset, automatic return.
 // This is a local design candidate. Do not bind a SCADA command or borrow IO200.
 export function autoAvrController(p){
- if(!active(p)||p.settings.smartAutomationPolicy!==2||p.settings.scheme!=='two-tie'||
+ if(!active(p)||p.settings.smartAutomationPolicy!==2||!['two-tie','two-one','three-tie','four-tie'].includes(p.settings.scheme)||
     (p.settings.smartAvrController??'auto')!=='auto'||
     (p.smartExtras??[]).some(e=>Object.hasOwn(avrControllers,e.type))||
-    !/^(?:systeme\s*plc(?:\s*sr2)?)?$/i.test(String(p.survey?.avrType??'').trim())||
+    !/^(?:systeme\s*plc(?:\s*s250)?)?$/i.test(String(p.survey?.avrType??'').trim())||
     p.settings.dgu||p.survey?.dgu||p.settings.avrReturn===false||p.survey?.avrReturn===false)return null;
  const all=p.devices??[],ds=all.filter(d=>protectAvrDevice(p,d));
  const inputs=ds.filter(d=>d.role==='incoming'),tie=ds.find(d=>d.role==='tie');
- if(ds.length!==3||!tie||inputs.length!==2||!inputs.some(d=>d.section===1)||!inputs.some(d=>d.section===2))return null;
- const family=/^ACB/.test(tie.frame)?'ACB':'CCB';
+ const scheme=p.settings.scheme;
+ const code=({ 'two-tie':'2-1','two-one':'2-0','three-tie':'3-1','four-tie':'4-1'})[scheme];
+ if(inputs.map(d=>d.section).sort().join('')!==({'2-1':'12','2-0':'11','3-1':'112','4-1':'1122'})[code]||
+    ds.length!==inputs.length+Number(code[2]))return null;
+ const hostDevice=tie??inputs[0];
+ const family=/^ACB/.test(hostDevice.frame)?'ACB':'CCB';
  for(const d of ds){
   const host=(p.columns??[]).filter(c=>c.id===d.columnId);
   if(!d.frame?.startsWith(family)||d.kind!=='breaker'||!d.id||!d.columnId||!d.motor||
      all.filter(x=>x.id===d.id).length!==1||host.length!==1||!host[0].devices?.includes(d.id)||
-     /ДГУ|ДЭС|генератор/i.test(d.name??''))return null;
+     scheme!=='four-tie'&&/ДГУ|ДЭС|генератор/i.test(d.name??''))return null;
  }
- return {id:'auto-avr-'+tie.id,label:'SystemePLC SR2 · ZR2PP11BD',type:'sr2',ref:'ZR2PP11BD',port:'tcp',
-  status:'estimate',selectedBy:'proposal',qty:1,panelId:tie.columnId,proposed:true,orderConfirmed:false,
-  family,di:11,do:7,diCapacity:16,doCapacity:12,powerW:10,optionDi:family==='ACB'?20:11,
-  source:'https://static.systeme.ru/catalog/docs/56318916.pdf#page=15'};
+ return {id:'auto-avr-'+hostDevice.id,label:'SystemePLC S250 · SM252MESC',type:'s250',ref:'SM252MESC',port:'tcp',
+  status:'estimate',selectedBy:'proposal',qty:1,panelId:hostDevice.columnId,proposed:true,orderConfirmed:false,
+  family,code,source:'https://api.systeme.ru/product/media/download/988890.pdf#page=8'};
 }
 function selectedController(project,schedule,profile,panelIds){
  const sources=(schedule?.extras??project.smartExtras??[]).filter(e=>e&&e.active!==false);
@@ -63,8 +66,7 @@ function selectedController(project,schedule,profile,panelIds){
  const proposed=!list.length&&!explicit&&autoAvrController(project);
  if(proposed){
   Object.assign(controller,proposed);
-  profile.warnings.push('АВР 2‑2: база без ДГУ с автовозвратом, 11 DI и 7 DO. Проверить алгоритм, питание 24 В DC, место и программу.'+
-   (proposed.optionDi>proposed.diCapacity?' Для ACB с опциями требуется 20 DI: 16 встроенных недостаточно.':''));
+  profile.warnings.push('АВР '+proposed.code+' · S250. Проверить модули ввода и вывода, питание и программу по схеме АВР.');
   return;
  }
  if(matched.length!==1||!matched[0].unique){
@@ -164,6 +166,7 @@ function removeRedundantPlc(out,avr,sizes){
  // The local ATS is independent. A separate feeder-control task must
  // not disappear when an SR-series controller has already been selected.
  const remote=(plc.ccbControlIds?.length??0)>0;
+ if(out.avr.controller.proposed&&(remote||io.length))return;
  if(remote&&out.avr.controller.type!=='s250'){
   out.avr.conditions.push('Отдельный ПЛК для ТУ отходящих CCB. Автоматика ввода не заменяет его блокировки.');
   return;

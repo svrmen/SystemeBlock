@@ -3,7 +3,7 @@ import {withDoorMeters} from './smart-pm-drawing.mjs';
 import {writeDxf} from './dxf-writer.mjs';
 import {cabinetProjection} from './layout-drawing.mjs';
 import {sections,requiredInputs,buildCabinetView,mainBus,columnWidth} from './core.mjs';
-import {busLabel,mountLabel} from './catalog.mjs';
+import {releaseIn,busLabel,mountLabel} from './catalog.mjs';
 import {isModular,modularReference} from './modular.mjs';
 import {breakingLevel} from './references.mjs';
 import {motorRequested} from './smart-remote.mjs';
@@ -90,6 +90,7 @@ export function breakerLabels(d,{separateRating=false}={}){
  }
  const level=breakingLevel(d),trip=String(d.trip??'').replace(/^SystemeLogic /,'SL ');
  const tripRating=d.tripRating??d.rating;
+ if(releaseIn(d)!==d.tripRating)return labels(type+(level??''),trip+' '+releaseIn(d)+' A · Ir '+tripRating+' A');
  return labels(`${type}${level??''}`,d.kind==='switch'?'NA':trip?
   (Number(tripRating)===Number(d.rating)?trip:`${trip} · ${tripRating} А`):'');
 }

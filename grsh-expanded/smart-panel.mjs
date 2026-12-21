@@ -235,9 +235,9 @@ export function smartEquipmentRows(p,placement={rows:[],unplaced:[]}){
   rows.push(...ioEquipmentRows(p,schedule),...networkEquipmentRows(p,schedule),...schedule.pmPlan.rows);
   const c=schedule.avrProfile?.controller;
   if(c?.proposed){
-   const name='SystemePLC SR2 · локальный АВР 2‑2, 24 В DC, 16 DI, 12 релейных DO, Modbus TCP';
+   const name='SystemePLC S250 · локальный АВР '+c.code+' · Modbus TCP';
    rows.push({ref:c.ref,name,summaryName:name,qty:1,unit:'шт',position:panelName(p.columns.findIndex(x=>x.id===c.panelId)),
-    positionId:c.id,panelId:c.panelId,orderConfirmed:false,status:'calculated',source:c.source,key:JSON.stringify(['article',c.ref,'шт'])});
+    positionId:c.id,panelId:c.panelId,orderConfirmed:false,status:'calculated',source:c.source,key:JSON.stringify(['avr',c.ref,'шт'])});
   }
  }
  return rows;
@@ -315,7 +315,7 @@ export function signalSchedule(p,placement){
  warnings.push(...contactChecks);
  const avr=autoAvrController(p);
  if(avr)byId.get(avr.panelId).rows.push({name:avr.label,ref:avr.ref,signals:'ТС',port:'tcp',ports:['tcp'],qty:1,
-  position:'АВР 2‑2',via:'Местный АВР · Modbus TCP',readOnly:true,commandsEnabled:false});
+  position:'АВР '+avr.code,via:'Местный АВР · Modbus TCP',readOnly:true,commandsEnabled:false});
  const pm=pmPlan(p);
  warnings.push(...pm.warnings);
  for(const meter of pm.meters)byId.get(meter.panelId).rows.push({

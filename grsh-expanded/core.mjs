@@ -17,7 +17,7 @@ import {modularContactSpan,modularContactBodies,maximumSignalProfile} from './sm
 import {hasIfmSelection,remapSmartExtras,smartEquipmentRows,validateSmartProject,usesSmartBscm} from './smart-panel.mjs';
 import {article,accessoryRows,breakingCapacity} from './references.mjs';
 import {transformerBreaker,transformerData} from './power-source.mjs';
-import {FAMILIES,moduleRule,deviceSize,deviceIssues,deviceTripTypes,selectBus,busLabel,busOptions,mountLabel,supportsIfm,supportsIfmTelemetry,ccbLevels} from './catalog.mjs';
+import {logicIn,releaseIn,FAMILIES,moduleRule,deviceSize,deviceIssues,deviceTripTypes,selectBus,busLabel,busOptions,mountLabel,supportsIfm,supportsIfmTelemetry,ccbLevels} from './catalog.mjs';
 import {DIN_ROW_HEIGHT,DIN_PLATE_HEIGHT,DIN_PLATE_WIDTH,DIN_RAIL_DEPTH,DIN_RAIL_HEIGHT,DIN_WIDTH,isModular,
  modularDevice,modularReference,modularSpan,polePitch} from './modular.mjs';
 import {horizontalIntegratedIncomer,mixedAcb1BusWidth,mixedAcb1Feeder,mixedAcb1UsesLeft,stackedAcb1Feeder,
@@ -175,13 +175,23 @@ export function feederSelection(p,d){
      (family==='CCB'&&mount!=='fixed'&&accessoryRows(variant).some(r=>r.ref==='Уточнить')))skipped.push('исполнение');
   else patch.mount=mount;
  }
- if(choice&&Object.hasOwn(feederTrips,choice)&&!(p.settings.smartPanel&&p.settings.smartMeasurementPolicy===1&&family==='CCB')){
+ const automatic=p.settings.smartPanel&&p.settings.smartMeasurementPolicy===1&&family==='CCB';
+ if(automatic&&choice==='sl5'){
+  const plan=smartMeasurement({...d,...patch},{project:p});
+  if(plan.issue||plan.statusOnly)skipped.push('нет совместимого 5E');
+  if(plan.patch)Object.assign(patch,plan.patch);
+ }
+ if(choice&&Object.hasOwn(feederTrips,choice)&&!automatic){
   const trip=preferredTrip(d.frame,choice);
   const variant={...d,...patch,trip};
+  if(d.rating===d.tripRating&&logicIn(variant)&&!d.trip.endsWith('M'))variant.logicIn=logicIn(variant);
   // A preference never uprates a feeder, replaces a lower trip rating or disconnects its IFM.
   if(d.comm&&(!supportsIfm(variant)||(supportsIfmTelemetry(d)&&!supportsIfmTelemetry(variant)&&['ti','both','all'].includes(d.ifmSignals??'both'))))skipped.push('расцепитель, выбран IFM');
-  else if(!deviceTripTypes(d).includes(trip)||!article(variant))skipped.push('расцепитель');
-  else if(trip!==d.trip)patch.trip=trip;
+  else if((d.trip.endsWith('M')&&logicIn(variant))||!deviceTripTypes(variant).includes(trip)||!article(variant))skipped.push('расцепитель');
+  else if(trip!==d.trip){
+   patch.trip=trip;
+   if(variant.logicIn&&variant.logicIn!==d.tripRating&&logicIn(variant))patch.logicIn=variant.logicIn;
+  }
  }
  if(Object.keys(patch).length)patch.article='';
  return {patch,skipped};
@@ -205,7 +215,7 @@ export function feederSelectionPlan(p){
    fields.push('исполнение общей платы');
   }
   if(fields.length)skipped.push(d.name+' ('+fields.join(', ')+')');
-  if(patch.mount||patch.icu||patch.trip)changes.push({d,patch});
+  if(Object.keys(patch).some(k=>k!=='article'))changes.push({d,patch});
  }
  return {changes,skipped};
 }
@@ -280,8 +290,8 @@ export function applyEngineeringSettings(p,{repackSingle=false}={}){
 }
 export function setService(p,service){p.settings.service=service;p.settings.depth=service==='rear'?1000:600;applyEngineeringSettings(p);}
 export function setMainCurrent(p,current){p.settings.mainCurrent=Number(current);p.settings.mainPackage='auto';}
-export function sections(p){return ['two-tie','three-tie'].includes(p.settings.scheme)?[1,2]:[1];}
-export function requiredInputs(p,s){return s===1&&['two-one','three-tie'].includes(p.settings.scheme)?2:1;}
+export function sections(p){return ['two-tie','three-tie','four-tie'].includes(p.settings.scheme)?[1,2]:[1];}
+export function requiredInputs(p,s){return p.settings.scheme==='four-tie'||s===1&&['two-one','three-tie'].includes(p.settings.scheme)?2:1;}
 export function setForm(p,form){
  if(p.settings.form===form){if(['3b','4b'].includes(form))autoLayout(p);return;}
  p.settings.form=form;
@@ -292,7 +302,8 @@ export function setForm(p,form){
  if(p.columns.length)autoLayout(p);
 }
 export function setScheme(p,scheme){
- if(!['one','two-one','two-tie','three-tie'].includes(scheme))throw Error('Неизвестная схема');
+ if(!['one','two-one','two-tie','three-tie','four-tie'].includes(scheme))throw Error('Неизвестная схема');
+ const wasFour=p.settings.scheme==='four-tie';
  p.settings.scheme=scheme;
  if(scheme==='one')p.settings.avr=false;
  const reserve=p.schemeReserve||[],pool=[...p.devices.filter(d=>d.role!=='feeder'),...reserve],used=new Set();
@@ -301,6 +312,12 @@ export function setScheme(p,scheme){
  // First preserve matching sections, then reuse spare incomers for missing slots.
  for(const slot of slots){slot.device=pool.find(d=>!used.has(d.id)&&d.role===slot.role&&d.section===slot.section);if(slot.device)used.add(slot.device.id);}
  for(const slot of slots){if(!slot.device){slot.device=pool.find(d=>!used.has(d.id)&&d.role===slot.role)||newDevice(p,slot.role,slot.section);used.add(slot.device.id);}slot.device.section=slot.section;}
+ if(scheme==='four-tie'||wasFour){
+  const incoming=slots.filter(s=>s.role==='incoming');
+  if(incoming.every(s=>s.device.autoName))incoming.forEach(({device},i)=>{
+   device.name='QFв'+(scheme==='four-tie'?[1,4,3,2][i]:i+1);
+  });
+ }
  p.schemeReserve=pool.filter(d=>!used.has(d.id)).map(d=>({...d,columnId:null}));
  p.devices=[...p.devices.filter(d=>d.role==='feeder'),...slots.map(s=>s.device)];
  if(p.settings.smartPanel&&p.settings.smartMeasurementPolicy===1){
@@ -327,7 +344,10 @@ export function setScheme(p,scheme){
 export function mainBus(p){return selectBus(p.settings.mainCurrent,p.settings,'main',p.settings.mainPackage);}
 export function normalizeColumns(p){let x=0;for(const c of p.columns){c.x=x;x+=columnWidth(c);}return x;}
 export function newColumn(p,role='feeder',section=1,width=700){return {id:'C'+p.next++,role,section,width,busLeft:role==='feeder'?200:0,busRight:role==='tie'?200:0,cableLeft:0,cable:role==='feeder'&&p.settings.service==='front'?400:0,devices:[],x:0,manualCurrent:null};}
-export function columnLabel(p,c){const owner=motorOwner(p,c);if(owner){const half=owner.motorChain.pairWith?' 2/2':p.devices.some(d=>d.motorChain?.pairWith===c.id)?' 1/2':'';return 'Пуск двигателя'+half+' · '+owner.name;}if(c.sharedIncomers)return p.settings.avr?'Вводы 1 и 2 · АВР':'Вводы 1 и 2';if(c.role==='incoming')return `Ввод ${p.columns.filter(x=>x.role==='incoming').indexOf(c)+1}`;if(c.role==='tie')return 'Секционная колонна';const n=p.columns.filter(x=>x.role==='feeder'&&x.section===c.section).indexOf(c)+1;return `Секция ${c.section} · отходящая ${n}`;}
+export function columnLabel(p,c){const owner=motorOwner(p,c);if(owner){const half=owner.motorChain.pairWith?' 2/2':p.devices.some(d=>d.motorChain?.pairWith===c.id)?' 1/2':'';return 'Пуск двигателя'+half+' · '+owner.name;}if(c.sharedIncomers)return p.settings.avr?'Вводы 1 и 2 · АВР':'Вводы 1 и 2';if(c.role==='incoming'&&p.settings.scheme==='four-tie'){
+ const n=p.devices.filter(d=>d.role==='incoming').findIndex(d=>d.columnId===c.id);
+ if(n>=0&&n<4)return 'Ввод '+[1,4,3,2][n]+(n===1||n===2?' · ДГУ':'');
+}if(c.role==='incoming')return `Ввод ${p.columns.filter(x=>x.role==='incoming').indexOf(c)+1}`;if(c.role==='tie')return 'Секционная колонна';const n=p.columns.filter(x=>x.role==='feeder'&&x.section===c.section).indexOf(c)+1;return `Секция ${c.section} · отходящая ${n}`;}
 export function columnDevices(p,c){return c.devices.map(id=>p.devices.find(d=>d.id===id)).filter(Boolean);}
 export function columnDemand(p,c){if(c.sharedIncomers||c.integratedIncomer||hasIncomerFeeders(p,c))return Number(p.settings.mainCurrent);const total=columnDevices(p,c).reduce((s,d)=>s+Number(d.rating),0);return c.role==='feeder'&&!directAcbFeeder(p,c)?Math.min(total,Number(p.settings.mainCurrent),2500):c.manualCurrent??total;}
 export function verticalBus(p,c){return selectBus(columnDemand(p,c),p.settings,'vertical');}
@@ -1755,11 +1775,11 @@ function equipmentRows(p) {
   const position=tag(d)&&tagCounts.get(tag(d))===1?d.name:
    (tag(d)?d.name:'Без обозначения')+' [секция '+(d.section??'?')+' / '+(panel?'панель '+panel:'без панели')+' / '+d.id+']';
   const resolved=article(d);
-  const trip=d.kind==='switch'?'выключатель-разъединитель':d.trip+' / '+(d.tripRating??d.rating)+' A';
+  const trip=d.kind==='switch'?'выключатель-разъединитель':d.trip+' / '+(releaseIn(d)??d.rating)+' A'+(releaseIn(d)!==d.tripRating?' · Ir '+d.tripRating+' A':'');
   const name=isModular(d)&&resolved?[
    resolved.label,`${resolved.poleLabel??d.poles+'P'} ${resolved.curve}${d.rating}`,
    resolved.residualMa&&`${resolved.residualType} ${resolved.residualMa} мА`,`Icn ${resolved.icn} кА`,
-  ].filter(Boolean).join(', '):`${d.frame}, ${d.rating} A, ${d.poles}P, ${trip}`;
+  ].filter(Boolean).join(', '):`${d.frame}, ${releaseIn(d)!==d.tripRating?releaseIn(d):d.rating} A, ${d.poles}P, ${trip}`;
   // A stale/imported manual article is not evidence that the present configuration is compatible.
   const ref=resolved?.code;
   const mount=isModular(d)?'DIN-рейка':mountLabel[d.mount]||d.mount;
@@ -1912,7 +1932,7 @@ export function bom(p,kind){
 }
 export function serialize(p){return JSON.stringify(p,null,2);}
 function validCompartments(values){return values===undefined||Boolean(values&&typeof values==='object'&&!Array.isArray(values)&&Object.entries(values).every(([key,value])=>Object.hasOwn(compartmentChoices,key)&&compartmentChoices[key].includes(value)));}
-export function parseProject(raw){if(raw.length>5e6)throw Error('Файл слишком большой');const p=JSON.parse(raw);if(p.format!==FORMAT||p.version!==1)throw Error('Неизвестный формат проекта');if(!p.settings||!Array.isArray(p.devices)||!Array.isArray(p.columns)||p.devices.length>1000)throw Error('Повреждённая структура');validateSmartProject(p);const ids=new Set(),placed=new Set();for(const d of p.devices){if(!d.id||ids.has(d.id)||!FAMILIES[d.frame]||!(isModular(d)?[1,2,3,4].includes(d.poles)&&modularReference(d):[3,4].includes(d.poles))||!Number.isFinite(d.rating)||!Number.isFinite(d.slot))throw Error('Некорректный аппарат');ids.add(d.id)}const cs=new Set();for(const c of p.columns){if(cs.has(c.id)||![700,1200].includes(c.width)||!compartmentChoices.busLeft.includes(c.busLeft)||!compartmentChoices.busRight.includes(c.busRight)||!compartmentChoices.cable.includes(c.cable)||!compartmentChoices.cableLeft.includes(c.cableLeft??0)||!validCompartments(c.compartments)||!Array.isArray(c.devices))throw Error('Некорректная колонна');cs.add(c.id);for(const id of c.devices){if(!ids.has(id)||placed.has(id)||p.devices.find(d=>d.id===id).columnId!==c.id)throw Error('Повреждены связи размещения');placed.add(id)}}for(const d of p.devices)if(d.columnId&&!placed.has(d.id))throw Error('Колонна аппарата отсутствует');if(![600,1000].includes(p.settings.depth)||!['one','two-one','two-tie','three-tie'].includes(p.settings.scheme))throw Error('Некорректные параметры');assertMotorChains(p);applyDeviceDefaults(p);syncMotorColumns(p);p.next=Math.max(Number(p.next)||1,...[...ids,...cs].map(s=>(Number(s.slice(1))||0)+1));normalizeColumns(p);if(p.columns.length&&p.settings.mountingLayoutRevision!==4)autoLayout(p);if(p.devices.some(d=>d.columnId&&d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))autoLayout(p);if(overfilledModularRails(p))repackModularRails(p);if(['3b','4b'].includes(p.settings.form)&&(p.settings.individualDoorLayoutRevision!==1||p.devices.some(d=>FAMILIES[d.frame]?.family==='CCB'&&d.role!=='incoming'&&!d.orientationManual&&!d.motorChain?.directFeed&&d.orientation!==(d.role==='tie'&&ccbInputGroup(p)?'vertical':'horizontal'))))autoLayout(p);
+export function parseProject(raw){if(raw.length>5e6)throw Error('Файл слишком большой');const p=JSON.parse(raw);if(p.format!==FORMAT||p.version!==1)throw Error('Неизвестный формат проекта');if(!p.settings||!Array.isArray(p.devices)||!Array.isArray(p.columns)||p.devices.length>1000)throw Error('Повреждённая структура');validateSmartProject(p);const ids=new Set(),placed=new Set();for(const d of p.devices){if(!d.id||ids.has(d.id)||!FAMILIES[d.frame]||!(isModular(d)?[1,2,3,4].includes(d.poles)&&modularReference(d):[3,4].includes(d.poles))||!Number.isFinite(d.rating)||!Number.isFinite(d.slot))throw Error('Некорректный аппарат');ids.add(d.id)}const cs=new Set();for(const c of p.columns){if(cs.has(c.id)||![700,1200].includes(c.width)||!compartmentChoices.busLeft.includes(c.busLeft)||!compartmentChoices.busRight.includes(c.busRight)||!compartmentChoices.cable.includes(c.cable)||!compartmentChoices.cableLeft.includes(c.cableLeft??0)||!validCompartments(c.compartments)||!Array.isArray(c.devices))throw Error('Некорректная колонна');cs.add(c.id);for(const id of c.devices){if(!ids.has(id)||placed.has(id)||p.devices.find(d=>d.id===id).columnId!==c.id)throw Error('Повреждены связи размещения');placed.add(id)}}for(const d of p.devices)if(d.columnId&&!placed.has(d.id))throw Error('Колонна аппарата отсутствует');if(![600,1000].includes(p.settings.depth)||!['one','two-one','two-tie','three-tie','four-tie'].includes(p.settings.scheme))throw Error('Некорректные параметры');assertMotorChains(p);applyDeviceDefaults(p);syncMotorColumns(p);p.next=Math.max(Number(p.next)||1,...[...ids,...cs].map(s=>(Number(s.slice(1))||0)+1));normalizeColumns(p);if(p.columns.length&&p.settings.mountingLayoutRevision!==4)autoLayout(p);if(p.devices.some(d=>d.columnId&&d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))autoLayout(p);if(overfilledModularRails(p))repackModularRails(p);if(['3b','4b'].includes(p.settings.form)&&(p.settings.individualDoorLayoutRevision!==1||p.devices.some(d=>FAMILIES[d.frame]?.family==='CCB'&&d.role!=='incoming'&&!d.orientationManual&&!d.motorChain?.directFeed&&d.orientation!==(d.role==='tie'&&ccbInputGroup(p)?'vertical':'horizontal'))))autoLayout(p);
  // Old slots describe the top of a 7M envelope. Keep the physical rail
  // centre fixed when opening those layouts, including manually spaced rows.
  if(p.settings.dinRowModules==null&&p.settings.mountingLayoutRevision===4){

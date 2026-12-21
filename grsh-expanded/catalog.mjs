@@ -52,7 +52,16 @@ export const mountLabel={fixed:'Стационарный',plug:'Втычной',
 export const ccbLevels={36:'F',50:'N',100:'S',150:'L'};
 const ccbTripCodes={'TM-D':'L','SystemeLogic 2.2':'22L','SystemeLogic 2.3':'23L',
  'SystemeLogic 1.3M':'13M','SystemeLogic 2.3M':'23M','SystemeLogic 5.2E':'52E','SystemeLogic 5.3E':'53E'};
-export function ccbCatalogCode(d,rating=d.tripRating){
+// SystemePact CCB pp. 15, 73, 75. rating/tripRating retain the circuit current / Ir.
+export function logicIn(d,ir=d.tripRating){
+ if(d.kind!=='breaker'||!FAMILIES[d.frame]?.ratings.includes(ir))return;
+ if(d.trip==='SystemeLogic 5.2E')return d.frame==='CCB100'?(ir<=40?40:100):({CCB160:160,CCB250:250})[d.frame];
+ if(d.trip==='SystemeLogic 5.3E')return ({CCB400:400,CCB630:630})[d.frame];
+}
+export function releaseIn(d){
+ return d.logicIn&&d.logicIn===logicIn(d)?d.logicIn:d.tripRating;
+}
+export function ccbCatalogCode(d,rating=releaseIn(d)){
  const level=ccbLevels[d.icu??50],trip=ccbTripCodes[d.trip];
  if(d.kind!=='breaker'||!level||!trip)return;
  const code=`SPC${d.frame.slice(3)}${level}${String(rating).padStart(3,'0')}${trip}${d.poles}DF`;
@@ -75,6 +84,7 @@ export const bscmContactConflict=d=>FAMILIES[d.frame]?.family==='CCB'&&(Boolean(
 // SystemePact CCB, PDF pp. 87–88. Motor trips are separate 3P assemblies.
 export function deviceTripTypes(d){
  const options=FAMILIES[d.frame]?.trips??[];
+ if(d.logicIn&&d.logicIn===logicIn(d)&&d.rating===d.tripRating)return deviceTripTypes({...d,logicIn:null,rating:d.logicIn});
  if(d.frame==='CCB400'&&d.rating===320)return d.poles===3?['SystemeLogic 1.3M','SystemeLogic 2.3M']:[];
  if(d.frame==='CCB400'&&d.rating===400)return [...options,'TM-D'];
  if(d.frame==='CCB630'&&d.rating===500)return d.poles===3?['TM-D','SystemeLogic 1.3M','SystemeLogic 2.3M']:['TM-D'];
