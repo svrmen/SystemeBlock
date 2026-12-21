@@ -1332,7 +1332,7 @@ export function ifmPlacement(p,avrPanel=separateAvrPlan(p)){
  return {rows,unplaced};
 }
 // Shared solid records: millimetres, X width, Y height, Z depth. No screen exaggeration of copper.
-export function buildGeometry(p){
+export function buildGeometry(p,{diagramOverflow=false}={}){
  const routing=planRisers(p),solids=[],routes=[],bus=mainBus(p),n=p.settings.neutral?4:3,D=p.settings.depth;
  const box=(category,id,x,y,z,w,h,dep,extra={})=>{if([x,y,z,w,h,dep].every(Number.isFinite)&&w>0&&h>0&&dep>0)solids.push({category,id,x,y,z,w,h,dep,...extra})};
 for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)continue;for(const x of [xx+15,xx+w-15])for(const z of (D===1000?[15,585,985]:[15,585]))box('frame',c.id,x,1100,z,30,2200,30);for(const y of [100,2110,2190]){for(const z of (D===1000?[15,585,985]:[15,585]))box('frame',c.id,xx+w/2,y,z,w,25,30);for(const x of [xx+15,xx+w-15])box('frame',c.id,x,y,D/2,30,25,D)}box('plinth',c.id,xx+w/2,50,D/2,w,100,D);box('roof',c.id,xx+w/2,2198,D/2,w-4,4,D-4,{part:type});box('vent',c.id,xx+w/2,62.5,0,w-8,125,3,{part:type});if(['3b','4b'].includes(p.settings.form)&&type==='main'){
@@ -1383,6 +1383,12 @@ for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)c
   if(!plateRows.has(key)){plateRows.add(key);if(rule.capacity>1){const center=mainFrameX(c)+c.width/2;box('plate',d.id,center,y,plateZ,c.width-70,size[1]+30,3);for(const side of [-1,1])box('plate',d.id,center+side*(c.width/2-70),y,plateZ,70,size[1]+160,3);}else box('plate',d.id,mainFrameX(c)+c.width/2,y,plateZ,c.width-70,d.orientation==='horizontal'?slotHeight:slotHeight-8,3);}if(plateZ-1.5-rear>.01)for(const side of [-1,1])box('plate',d.id,x+side*size[0]*.3,y,(rear+plateZ-1.5)/2,12,size[1]*.6,plateZ-1.5-rear,{mountSpacer:true});box('device',d.id,x,y,z,...size,{frame:d.frame,poles:d.poles,orientation:d.orientation,role:d.role,mount:d.mount});if(d.upstream)box('upstream',d.id,x,y+size[1]/2+75,z,150,100,100);
  }
  const avrPanel=separateAvrPlan(p),communications=ifmPlacement(p,avrPanel);
+ // Only the functional drawing can show unresolved IFMs outside the cabinet.
+ if(diagramOverflow)for(const c of p.columns){
+  const pending=communications.unplaced.filter(d=>d.columnId===c.id&&c.devices.includes(d.id));
+  for(let slot=44;pending.length;slot+=7)
+   communications.rows.push({c,slot,devices:pending.splice(0,railCapacityFor(p)),diagramOnly:true});
+ }
  for(const {c,slot,devices} of communications.rows){
   const center=mainFrameX(c)+c.width/2,y=1900-(slot+ifmLayout.rowModules/2)*50;
   box('plate',c.id,center,y,281.5,DIN_PLATE_WIDTH,DIN_PLATE_HEIGHT,3,{communication:true});
@@ -1722,7 +1728,12 @@ export function buildCabinetView(p,model=buildGeometry(p),{reviewBranches=false,
 export function issues(p){const a=planRisers(p).problems;for(const s of sections(p)){const n=p.devices.filter(d=>d.role==='incoming'&&d.section===s).length;if(n!==requiredInputs(p,s))a.push(`Секция ${s}: нужно ${requiredInputs(p,s)} вводных аппарата, добавлено ${n}`)}if(sections(p).length===2&&p.devices.filter(d=>d.role==='tie').length!==1)a.push('Добавьте один секционный аппарат');const bus=mainBus(p);if(!bus||!bus.adequate)a.push('Пакет главных шин не обеспечивает заданный ток при выбранной температуре/IP');for(const d of p.devices){a.push(...deviceIssues(d).map(s=>d.name+': '+s));if(!d.columnId)a.push(d.name+': не размещён');if(d.upstream)a.push(d.name+': монтаж аппарата перед автоматом и разделение требуют проверки');}for(const c of p.columns){if((c.devices.length||!motorOwner(p,c))&&(c.sharedIncomers||c.role==='feeder'&&!directAcbFeeder(p,c)&&!isDirectMotorFeed(p,motorOwner(p,c),c))&&!verticalBus(p,c))a.push(c.id+': ток превышает таблицу вертикальных шин');if(columnDevices(p,c).some(d=>d.slot+moduleRule(d,p.settings.form).m>MOUNTING_MODULES))a.push(c.id+': превышена монтажная высота')}
  a.push(...motorIssues(p));
  const avrIssue=separateAvrPlan(p)?.reason;if(avrIssue)a.push(avrIssue);
- for(const d of ifmPlacement(p).unplaced)a.push(d.name+(localIfmOnly(p)?' · IFM: освободите 3М в колонне аппарата для отдельной DIN-рейки.':' · IFM: нет места на отдельной DIN-рейке в этой секции.'));
+ const unresolved=new Map();
+ for(const d of ifmPlacement(p).unplaced){
+  const key=d.columnId||d.name;
+  unresolved.set(key,(unresolved.get(key)||0)+1);
+ }
+ for(const [key,n] of unresolved)a.push(key+' · IFM × '+n+' · уточните место установки DIN-рейки.');
  if(p.settings.mainPosition==='bottom')a.push('Нижние главные шины: нужны дополнительные перегородки 2b; проверить нагрев аппаратов выше шин (B-8)');a.push('Стойкость при КЗ и комплект шинодержателей проверяются отдельно от токового подбора');a.push('Маршруты подключения к выводам аппаратов требуют монтажной привязки; отходящие перемычки и PE ещё не рассчитаны');return a;}
 function equipmentRows(p) {
  const rows=[];

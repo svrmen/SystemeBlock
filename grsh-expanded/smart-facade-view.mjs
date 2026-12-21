@@ -195,7 +195,8 @@ function details(p,m,id,scope,scene){
   ['di','do'].filter(k=>io[k+'Capacity']).map(k=>'<span>'+k.toUpperCase()+' · '+E(io.rows.filter(r=>r.port===k).map(r=>(r.qty>1?r.qty+' × ':'')+r.ref).join(' + '))+'</span>').join('')+'</div>':'';
  const missing=graph?.nodes.some(n=>n.panelId===panel?.id&&n.kind==='io'&&!n.placed);
  const counts=cap?'<div class="sf-counts">'+['di','do','rtu'].map(load).join('')+'</div>'+summary+
-  (missing?'<p class="sf-signal">IO200 не размещён. Освободите 3М под рейку или запустите автокомпоновку. Она изменит ручную расстановку.</p>':''):'';
+  (graph?.nodes.some(n=>n.panelId===panel?.id&&n.diagramOnly)?'<p class="sf-signal">Оборудование под панелью показано условно. Место монтажа нужно уточнить.</p>':
+   missing?'<p class="sf-signal">IO200 не размещён. Освободите 3М под рейку или запустите автокомпоновку. Она изменит ручную расстановку.</p>':''):'';
  const jump=(key,label)=>'<button type="button" class="sf-edit" data-sf-focus="'+E(key)+'">'+E(label)+'</button>';
  if(endpoint?.kind==='gateway'){
   const loads=graph.segments.filter(s=>s.gatewayNodeId===endpoint.id);
@@ -253,7 +254,7 @@ export function bindSmartFacade(root,p,model,{deviceDialog,change,structure=fals
  const refresh=(redraw=true)=>{
   const scope=structure?'':opts.scope;
   if(redraw){
-   const physical=smartFacadeDrawing(p,{model,withNetwork:true,directIO:true,...(scope?{panelIds:[scope]}:{})});
+   const physical=smartFacadeDrawing(p,{model,withNetwork:true,directIO:true,diagramOverflow:true,...(scope?{panelIds:[scope]}:{})});
    scene=structure?smartStructureDrawing(physical.smart.network):physical;
   }
   if(!scene)return;

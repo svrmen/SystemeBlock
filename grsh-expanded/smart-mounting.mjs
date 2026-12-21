@@ -94,7 +94,7 @@ function sharedZones(geometry,blocks,col,depth=gate.depth){
  for(const rail of blocks){
   if(rail.category!=='dinRail'||!rail.communication||rail.id!==col.id)continue;
   const slot=Math.round((firstY-rail.y)/step-ifmLayout.rowModules/2);
-  if(slot<0||slot>bottomSlot||!same(atY(slot),rail.y)||!(rail.h>=DIN_RAIL_HEIGHT)||
+  if(slot<0||(slot>bottomSlot&&!geometry.communications?.rows.some(r=>r.diagramOnly&&r.c.id===col.id&&r.slot===slot))||!same(atY(slot),rail.y)||!(rail.h>=DIN_RAIL_HEIGHT)||
      !(rail.w>0)||left(rail)<frameLeft||right(rail)>frameRight)continue;
   const onRow=b=>b.id===col.id&&same(b.y,rail.y);
   const plate=blocks.find(b=>b.category==='plate'&&b.communication&&onRow(b)&&
@@ -136,7 +136,7 @@ function gateCapacity(b,reserve){
  while(n<DIN_WIDTH/gate.w&&fit(b,(n+1)*gate.w+n*gateGap,reserve).need<=b.w)n++;
  return n;
 }
-export function planSmartMounting(project,geometry,schedule){
+export function planSmartMounting(project,geometry,schedule,{diagramOverflow=false}={}){
  const rails=[],items=[],unplaced=[];
  if(!project.settings.smartPanel)return {rails,items,unplaced};
  const startPhys=geometry.solids.filter(b=>occupancy.has(b.category)).map(b=>
@@ -198,10 +198,15 @@ export function planSmartMounting(project,geometry,schedule){
    const gap=type==='io'?0:gateGap; // IO200 slices mate through the side bus.
    const sum=devs.reduce((n,d)=>n+d.w,0)+Math.max(0,devs.length-1)*gap;
    const sizing=io200?ioEnvelope(sum,reserve):fit(shared??{},sum,reserve);
-   const b=shared??candidates.find(b=>b.w>=sizing.need&&free(b)&&
+   let b=shared??candidates.find(b=>b.w>=sizing.need&&free(b)&&
     (!io200||b.h>=90+io200Clearance.top+io200Clearance.bottom));
+   if(!b&&io200&&shareLowVoltageTail(devs))return;
+   if(!b&&diagramOverflow&&sizing.need<=w){
+    let slot=44;
+    while(geometry.communications.rows.some(r=>r.c.id===pl.id&&r.slot===slot)||rails.some(r=>r.panelId===pl.id&&r.slot===slot))slot+=7;
+    b={slot,x,y:atY(slot),w,h:DIN_PLATE_HEIGHT,railW:w,sharedIfm:false};
+   }
    if(!b){
-    if(io200&&shareLowVoltageTail(devs))return;
     const ifmHere=type==='gw'&&startPhys.some(v=>v.category==='ifm'&&v.id===pl.id);
     for(const d of devs){
      let reason=sizing.need>w?'Сборка с запасом шире рейки':'Нет свободной зоны 3М';

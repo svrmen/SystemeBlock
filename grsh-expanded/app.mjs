@@ -462,6 +462,8 @@ function motorComponentDialog(d,part){
  const field=k=>pane.querySelector('[name="mc'+key+k+'"]'),ref=field('Ref');
  function refresh(){
   const item=motorByRef(ref.value);
+  const sizes=pane.querySelector('[data-mc-size]');
+  if(sizes)sizes.style.display=item?'none':'grid';
   for(const axis of ['w','h','d']){
    const input=field(axis.toUpperCase());
    input.readOnly=!!item;input.required=!item;

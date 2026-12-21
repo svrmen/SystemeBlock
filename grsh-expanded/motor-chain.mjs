@@ -367,7 +367,7 @@ function productFields(k,current){
   motorStarters.map(a=>opt(a.ref,v.ref,a.ref+' · '+a.a+' А · '+mcNum(a.kw)+' кВт · 400 В · встроенный байпас')).join(''));
  return '<div class="full" style="min-width:0" data-mc-group="'+k+'"><label>'+name+
   '<select name="mc'+k+'Ref" style="min-width:0;max-width:100%">'+select+'</select></label>'+
-  '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:8px">'+
+  '<div data-mc-size style="display:'+(resolve(k,v)?'none':'grid')+';grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:8px">'+
   ['w','h','d'].map((key,i)=>'<label style="min-width:0">'+['Ширина','Высота','Глубина'][i]+', мм<input name="mc'+k+key.toUpperCase()+
    '" type="number" step="any" value="'+esc(v[key])+'"></label>').join('')+'</div>'+(km?'':bypassList())+'</div>';
 }
@@ -401,6 +401,7 @@ export function bindMotorFields(p,d,body){
    group.hidden=!enabled;
    const ref=get(k+'Ref');ref.disabled=!enabled;
    const item=resolve(k,{ref:ref.value});
+   group.querySelector('[data-mc-size]').style.display=item?'none':'grid';
    for(const key of ['w','h','d']){
     const el=get(k+key.toUpperCase());el.disabled=!enabled;el.readOnly=!!item;
     if(item)el.value=item[key];

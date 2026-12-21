@@ -2,7 +2,7 @@ import {cadPath} from './smart-cad-paths.mjs';
 import {paintSmartMotors} from './motor-plate-view.mjs';
 // Millimetres, top-down. Same physical solids as elevation(project, 'internal').
 // A signal badge describes a function. Its colour must never select a transport.
-import {buildCabinetView,clone,columnLabel,normalizeColumns} from './core.mjs';
+import {buildCabinetView,buildGeometry,clone,columnLabel,normalizeColumns} from './core.mjs';
 import {columnWidth,frameParts,mainFrameX} from './cabinet-routing.mjs';
 import {modularReference} from './modular.mjs';
 import {nativeFacadeDrawing} from './native-facade.mjs';
@@ -56,11 +56,12 @@ function panelPlan(c,model,routing){
 
 // A pure shape source shared by web svg() and the AutoCAD drawingScript() emitter.
 // panelIds selects a contiguous run without renumbering or re-laying out its devices.
-export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,directIO=false}={}){
+export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,directIO=false,diagramOverflow=false}={}){
  const p=clone(project);
  normalizeColumns(p);
  const cols=activePanels(p,panelIds);
- const solids=buildCabinetView(p);
+ diagramOverflow=diagramOverflow&&withNetwork&&p.settings.smartPanel;
+ const solids=buildCabinetView(p,buildGeometry(p,{diagramOverflow}));
  // Coordinates and links must come from the same snapshot, including after a
  // move when the caller still holds a schedule referencing mutable devices.
  const schedule=withNetwork||!model?signalSchedule(p,solids.communications):model;
@@ -69,7 +70,8 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
  const mounting={rails:[],items:[],unplaced:[],reservePct:routing.assumptions.reservePct,planningOnly:true};
  const LEFT=80,TOP=172+(withNetwork?190:0)+Math.max(1,...contexts.map(a=>a.headRows))*104;
  const BOTTOM=TOP+solids.height,KM_TOP=BOTTOM+98,IO_TOP=KM_TOP+Math.max(0,...contexts.map(a=>a.kmRows))*83;
- const END=IO_TOP+176,origin=cols[0]?.x??0,span=sum(contexts,'width');
+ const origin=cols[0]?.x??0,span=sum(contexts,'width');
+ let END=IO_TOP+176;
  const g=drawing(Math.max(700,span)+2*LEFT,END+178);
  const panels=[],cards=[],contacts=[],branches=[],paths=[],linkStates=[],warnings=[];
  const counts={di:0,do:0,rtu:0};
@@ -180,12 +182,13 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
  const ifmByDevice=new Map();
  for(const host of schedule.panels)for(const rail of host.rails??[]){
   rail.devices.forEach((d,i)=>ifmByDevice.set(d.id,{host:host.name,panelId:host.id,
-   tag:'IFM '+(host.index+1)+'.'+(rail.slot+1)+'.'+(i+1),slot:rail.slot,index:i+1}));
+   tag:'IFM '+(host.index+1)+'.'+(rail.slot>=44?'У'+(1+(rail.slot-44)/7):rail.slot+1)+'.'+(i+1),slot:rail.slot,index:i+1}));
  }
  // The native template offsets ACB doors and centres partial rows of CCBs differently
  // from the generic 3D view. Invert only the documented local annotation offsets;
  // an APPARATUS_MARK text insertion point is never a device centre by itself.
- const native=nativeFacadeDrawing(clone(p),{showAutomationInternal:true}),marks=new Map(native.shapes
+ // This projection plans its own gateways after collecting the exact plate obstacles.
+ const native=nativeFacadeDrawing(clone(p),{showAutomationInternal:true,includeGateways:false}),marks=new Map(native.shapes
   .filter(s=>s.layer==='APPARATUS_MARK'&&s.type==='text').map(s=>[s.id,s]));
  const byId=new Map(solids.solids.filter(s=>s.category==='device').map(s=>{
   const d=p.devices.find(d=>d.id===s.id),c=p.columns.find(a=>a.id===d?.columnId),m=marks.get(s.id);
@@ -194,7 +197,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
   const small=['CCB100','CCB160','CCB250'].includes(d.frame),large=['CCB400','CCB630'].includes(d.frame);
   const acb=d.kind==='breaker'&&!d.customSize&&[3,4].includes(d.poles)&&
    (d.frame==='ACB3'?c.width===1200:c.width===700&&(d.frame==='ACB1'||d.frame==='ACB2'&&(d.mount==='drawout'||d.poles===3)));
-  if(s.modular)y+=59;
+  if(d.motorChain?.inline||s.modular)y+=59;
   else if(acb){x-=d.frame==='ACB3'?65:0;y+=({ACB1:450,ACB2:600,ACB3:650})[d.frame]/2-33;}
   else if(c.width===700&&[3,4].includes(d.poles)&&!d.customSize&&(small||large)){
    const h=small?161:256;
@@ -204,8 +207,21 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
  }));
  const plateHeight=part=>{const h=part.name.match(/^MP_SPC\d+_\dP_(\d+)M_H$/);return part.name==='MP_Mf_3M'?150:part.name==='MP_SPC250_V'?250:h?Number(h[1])*50:0;};
  const exactPlates=native.shapes.flatMap(s=>{if(s.type!=='insert')return [];const h=plateHeight(s);if(!h)return [];return [{category:'plate',x:s.x-native.frontBounds.left+300,y:solids.height-(s.y-native.frontBounds.top+h/2),w:600,h}];});
- Object.assign(mounting,planSmartMounting(p,{...solids,solids:[...solids.solids,...byId.values(),...exactPlates]},{...schedule,routing}));
+ Object.assign(mounting,planSmartMounting(p,{...solids,solids:[...solids.solids,...byId.values(),...exactPlates]},{...schedule,routing},{diagramOverflow}));
  if(withNetwork)smart.network=planSmartNetwork(p,{...schedule,routing},mounting);
+ const outside=new Set();
+ if(diagramOverflow){
+  for(const item of [...solids.solids.filter(b=>b.category==='ifm'),...mounting.rails])if(item.y<0){
+   outside.add(item.panelId??item.id);
+   END=Math.max(END,yy(item.y)+255);
+  }
+  g.height=END+178;
+  for(const n of smart.network.nodes)if(n.railSlot>=44){
+   Object.assign(n,{diagramOnly:true,placed:false,proposed:true});
+   if(n.kind==='ifm')n.label=ifmByDevice.get(n.deviceId)?.tag??n.label;
+   for(const e of smart.network.links)if(!e.open&&(e.from===n.id||e.to===n.id))Object.assign(e,{status:'estimate',proposed:true});
+  }
+ }
  const discrete=discreteIndex(smart.network);
  const compactIO=directIO||p.settings.smartRtuMode==='column'||p.settings.smartAutomationPolicy===2;
  const commands=motorCommandGroups(smart.network?.links.filter(q=>compactIO||q.ioCardId));
@@ -227,6 +243,12 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
   g.objectLabels.set(id,panel.name);
   panels.push(info);
   const addWarn=s=>{info.warnings.push(s);warnings.push(panel.name+': '+s);};
+  if(outside.has(id)){
+   const note='Условное размещение · место уточнить';
+   addWarn(note);
+   txt(main+60,BOTTOM+96,c.width-120,note,18,'SMART_WARN',id);
+   mounting.unplaced.push({panelId:id,name:panel.name,reason:note,qty:1});
+  }
   const mounted=withNetwork?mounting.items.filter(a=>a.panelId===c.id&&a.type==='gw'&&a.gatewayId):[];
   const terminal=new Map(),topItems=[...gateways.filter(gw=>mounted.filter(a=>a.gatewayId===gw.id).length<gw.qty).map(gw=>({gw})),...others.map(e=>({e}))];
   const autoAvr=smart.network?.nodes.find(a=>a.kind==='avr'&&a.panelId===id&&a.cardId==='avr:'+id&&a.proposed);
@@ -426,7 +448,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
    const railWidth=box.w-inset-6;
    const family=r.sharedIfm?[(r.hasGateway??r.type==='gw')?'GW':'','IFM',r.hasIO?'IO200':''].filter(Boolean).join(dense?'+':' + '):
     r.type==='gw'?'ШЛЮЗ / DIN':'IO200 / DIN';
-   const railText=family+(dense?' ':' · ')+r.slot+'М · '+(dense?'зап.':'запас ')+r.reserveMM+' мм'+
+   const railText=r.y<0?family:family+(dense?' ':' · ')+r.slot+'М · '+(dense?'зап.':'запас ')+r.reserveMM+' мм'+
     (r.separateSupplySpace?' · БП и клеммы отдельно':'');
    const onRail=mounting.items.filter(a=>a.panelId===id&&a.railSlot===r.slot);
    // Leave the approach above the actual DO slice open, not under its DIN title.
@@ -695,7 +717,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
   const landed=withNetwork&&stationCount&&stationPlaced===stationCount&&
    ['di','do'].every(k=>!plan[k]||info[k+'Binding']?.direct&&
     paths.filter(q=>q.panelId===id&&q.port===k&&!q.open&&q.ioCardId).reduce((n,q)=>n+q.qty,0)===plan[k]);
-  if(landed)continue;
+  if(landed||outside.has(id))continue;
   if(withNetwork&&compactIO&&(plan.di||plan.do||stationCount)){
    if(stationPlaced<stationCount||info.diBinding?.missing||info.doBinding?.missing)
     txt(main+8,BOTTOM+57,c.width-16,stationPlaced<stationCount?'IO200 · нет места на рейке':'Проверьте назначение каналов',17,'SMART_WARN',id);
@@ -757,7 +779,12 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
  txt(lx,END+141,legendW,pending.length&&whole?'Есть позиции без панели':
   'Габариты в мм',Math.min(16,legendW/44),
   pending.length&&whole?'SMART_WARN':'SMART_MUTED');
- if(smart.network)drawSmartNetwork(g,smart.network,{top:74,topY:74,topHeight:128,bottom:IO_TOP+170});
+ if(smart.network)drawSmartNetwork(g,smart.network,{top:74,topY:74,topHeight:128,bottom:END-6});
+ if(outside.size){
+  for(const c of cards)if(c.bbox?.y>BOTTOM&&['ifm','planned'].includes(c.kind))Object.assign(c,{physical:false,diagramOnly:true});
+  mounting.rails=mounting.rails.filter(r=>r.y>=0);
+  mounting.items=mounting.items.filter(a=>a.y>=0);
+ }
  return g;
 }
 import {drawInlineKM} from './layout-drawing.mjs';

@@ -10,7 +10,8 @@ import {moduleRule} from './catalog.mjs';
 import {DIN_WIDTH,isModular,modularSpan} from './modular.mjs';
 import {sharedIncomerLayout,ifmOffset,ifmLayout} from './layout-rules.mjs';
 import {ccbGroupPose,ccbIncomerDoorColumns} from './ccb-inputs.mjs';
-import {IFM_FRONT,SMART_IFM_BLOCK} from './smart-mounting.mjs';
+import {IFM_FRONT,SMART_IFM_BLOCK,planSmartMounting} from './smart-mounting.mjs';
+import {signalSchedule} from './smart-panel.mjs';
 
 const acbBlocks={
  ACB1:{fixed:['DF_SPA1_3P_F_9M','Door SPA1_F_9M',450,'Door'],
@@ -397,7 +398,8 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
      drawInlineKM(g,d,center+50,cy);
     }
     const [x,labelY,size,centered]=ccbAssembly(g,p,start,inline?center-150:center+(i-(poses.length-1)/2)*spacing,cy,!custom&&!inline);
-    labels.push([x,labelY,p.d.name,size,'APPARATUS_MARK',p.d.id,centered]);
+    labels.push(inline?[center-150,cy-59,p.d.name,15,'APPARATUS_MARK',p.d.id,true]:
+     [x,labelY,p.d.name,size,'APPARATUS_MARK',p.d.id,centered]);
    }
    if(horizontal&&!cutaway&&!d.motorChain?.inline){
     const door=`Door Cut-out _SPC${smallCcb.has(d.frame)?250:630}_${d.poles}P_ W700_${ccbHorizontalModules(d)}M_H`;
@@ -500,7 +502,7 @@ function nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,routes,incomerCu
  if(tieRow)wideTieMnemonic(g,start,tieRow,avrBounds,routes);
 }
 
-export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
+export function nativeFacadeDrawing(project,{showAutomationInternal=false,includeGateways=true}={}){
  // Match the reference door stack before calculating the copper connected to its apparatus.
  const double=mainBus(project)?.rows===2;
  const defaults=new Map();
@@ -559,6 +561,7 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
   }
  }
  const motorDoors=showAutomationInternal?[]:motorDoorColumns(project);
+ const openings=new Map();
  addCopper(g,closedMotorCopper(model,motorDoors));
  for(const c of project.columns){
   let x=left+c.x;
@@ -620,17 +623,31 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false}={}){
    installed.every(({d})=>isModular(d)||catalogCcb(d))&&
    !rows.some(row=>row.top<top+300);
   nativeColumn(g,project,c,rows,cutaway,avr,labels,trace,model.routes,incomerCutaways.has(c.id),showAutomationInternal);
+  const door=g.shapes.at(-1);
+  if(cutaway&&/^Door W700_(32|36)M_2$/.test(door?.name))
+   openings.set(c.id,{door,end:door.y+(door.name.includes('32M')?1600:1800)});
  }
  g.shapes.push(...overlay);
- // Do not rely on DWG draw order: a closed door must not expose the IFM plate,
- // rail, inserts or tags. Internal views opt in for their mounting coordinates.
- if(showAutomationInternal===true){
-  for(const {c,slot,devices} of model.communications.rows){
-   const x=left+mainFrameX(c)+(c.width-600)/2,y=bottom-2000+slot*50;
+ // Render the actual rack behind an opening. Never include schematic overflow.
+ if(showAutomationInternal||openings.size){
+  const gateways=includeGateways&&project.settings.smartPanel?
+   planSmartMounting(project,model,signalSchedule(project,model.communications)).items.filter(a=>a.type==='gw'):[];
+  const racks=model.communications.rows.slice();
+  for(const a of gateways)if(!racks.some(r=>r.c.id===a.panelId&&r.slot===a.railSlot))
+   racks.push({c:project.columns.find(c=>c.id===a.panelId),slot:a.railSlot,devices:[]});
+  for(const {c,slot,devices} of racks){
+   const opening=openings.get(c.id),x=left+mainFrameX(c)+(c.width-600)/2,y=bottom-2000+slot*50;
+   if(!showAutomationInternal&&(!opening||y<opening.door.y||y+150>opening.end))continue;
+   const first=g.shapes.length;
    addBlock(g,'MP_Mf_3M',x,y,{layer:'NKU_AVR_INTERNAL'});
    dinRail(g,x+84,y+75);
    devices.forEach((d,i)=>addBlock(g,SMART_IFM_BLOCK,x+84+ifmOffset(i),y+75+(IFM_FRONT.maxY+IFM_FRONT.minY)/2,{layer:'SMART_IFM_BLOCK'}));
-   g.text(x+84,y+18,`IFM · ${devices.map(d=>d.name).join(', ')}`,15,'NKU_AVR_INTERNAL');
+   for(const a of gateways.filter(a=>a.panelId===c.id&&a.railSlot===slot)){
+    const ref=['GW0101','GW0102'].includes(a.code)?a.code:'100';
+    addBlock(g,'NKU_SystemeGate_'+ref,left+a.x,bottom-a.y,{layer:'NKU_GATE'});
+   }
+   if(showAutomationInternal&&devices.length)g.text(x+84,y+18,`IFM · ${devices.map(d=>d.name).join(', ')}`,15,'NKU_AVR_INTERNAL');
+   if(opening)g.shapes.splice(g.shapes.indexOf(opening.door),0,...g.shapes.splice(first));
   }
  }
  // Place only the faceplate in front of the closed door. In cutaway

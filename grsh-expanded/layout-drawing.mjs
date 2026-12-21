@@ -378,8 +378,10 @@ export function cabinetProjection(p,model,mode,createDrawing) {
  return g;
 }
 import {motorLabel} from './motor-chain.mjs';
+import {stockContactorBlock} from './motor-catalog.mjs';
 // The working template has no MC1D40-65 insert. Keep the actual envelope at 1:1.
 export function drawInlineKM(g,d,cx,cy,smart=false){
+ const first=g.shapes.length;
  const {h:w,w:h}=d.motorChain.contactor,x=cx-w/2,y=cy-h/2;
  const body=smart?'SMART_RACK_FILL':'DEVICE',detail=smart?'SMART_MUTED':'DEVICE_CAP';
  g.rect(x,y,w,h,body,d.id);
@@ -387,5 +389,10 @@ export function drawInlineKM(g,d,cx,cy,smart=false){
  for(const side of [-1,1]){
   for(const delta of [-18,0,18])g.circle(cx+side*(w/2-10),cy+delta,4,detail,d.id);
  }
- g.text(cx,y-7,motorLabel(d,'contactor'),15,smart?'SMART_MUTED':'COLUMN_TEXT',d.id,'center');
+ const name=stockContactorBlock(d.motorChain.contactor);
+ if(name==='MC1D40-65'){
+  for(const s of g.shapes.slice(first))s.kmOutline=true;
+  g.shapes[first].kmInsert={name,x:cx,y:cy+h/2,angle:Math.PI/2};
+ }
+ g.text(cx,y-12,motorLabel(d,'contactor'),15,smart?'SMART_MUTED':'COLUMN_TEXT',d.id,true);
 }

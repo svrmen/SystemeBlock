@@ -8,6 +8,11 @@ const kmFrames=[
 ];
 const ratings=[[120,55,200,0],[160,75,200,0],[185,90,275,0],[225,110,275,0],[265,132,315,1],
  [330,160,380,1],[400,220,450,1],[500,250,630,2],[630,355,700,2]];
+export function stockContactorBlock(a){
+ const product=motorContactors.find(t=>t.ref===a?.ref);
+ if(!product||['w','h','d'].some(k=>a[k]!==product[k]))return null;
+ return product.block??(product.compactPlate?'MC1D40-65':product.ref==='MC1D95M7'?'MC1D80-95':null);
+}
 const smallContactor=product('MC1D95M7',95,45,[70,121,137.5],
  'Контактор SystemePact MC1D, 3P, AC-3 95 А, 45 кВт при 400 В, катушка 220 В AC, 1НО+1НЗ',
  {kind:'contactor',block:null,coil:'220 В AC',suffix:'M7',drawEnvelope:true});

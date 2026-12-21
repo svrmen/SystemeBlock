@@ -38,6 +38,7 @@ const plateTarget=(g,a)=>motorTarget(g,a,'plate:'+(a.plate.kind??'km'));
 function plateGraphic(g,c,items,x,y,smart=false){
  for(const same of plateGroups(items))plateGraphicOnce(g,c,same,x,y,smart);
 }
+import {stockContactorBlock} from './motor-catalog.mjs';
 function plateGraphicOnce(g,c,items,x,y,smart=false){
  if(!items.length)return;
  const id=c.id,p=items[0].plate,firstPart=g.shapes.length;
@@ -51,7 +52,15 @@ function plateGraphicOnce(g,c,items,x,y,smart=false){
   const hole=(u,v,k=.024)=>g.circle(X+u*W,Y+v*H,k*Math.min(W,H),smart?'SMART_MUTED':'LOCK',id);
   // This is the exact face range; side captions and connection wires stay outside the INSERT.
   const firstShape=g.shapes.length;
-  const record=()=>{g.shapes[firstShape].motorSymbol={item:a,view:smart?'SMART':'FACE',count:g.shapes.length-firstShape};};
+  const record=()=>{
+   const first=g.shapes[firstShape];
+   first.motorSymbol={item:a,view:smart?'SMART':'FACE',count:g.shapes.length-firstShape};
+   const name=isKm&&stockContactorBlock(a);
+   if(name){
+    for(const s of g.shapes.slice(firstShape))s.kmOutline=true;
+    first.kmInsert={name,x:X,y:Y+H/2,angle:0,label:mark(a),width:W};
+   }
+  };
   if(smart){
    face(0,0,1,1,'SMART_DEVICE_FILL');
    const font=Math.min(32,H*.19);

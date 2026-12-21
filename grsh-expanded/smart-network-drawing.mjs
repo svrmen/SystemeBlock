@@ -703,7 +703,8 @@ function replanGatewayRisers(edges,nodes,panels,boxes,bounds,fixed){
      if(found)break;
      for(const entry of yIn){
       if(found)break;
-      if(entry<=bay.y+4||entry>=bay.y+bay.h-4||!within(x,entry)||!isClear(s.q,[sx,entry],boxes)||!isClear([sx,entry],[x,entry],boxes))continue;
+      // A schematic rack below the enclosure enters the same side bay from below.
+      if(entry<=bay.y+4||(!a.diagramOnly&&entry>=bay.y+bay.h-4)||!within(x,entry)||!isClear(s.q,[sx,entry],boxes)||!isClear([sx,entry],[x,entry],boxes))continue;
       if(entry===sy&&((s.side==='left'&&x>sx)||(s.side==='right'&&x<sx)))continue;
       for(const up of landings){
        if(up>=entry||!within(x,up)||!isClear([x,entry],[x,up],boxes)||!isClear([x,up],[tx,up],boxes)||!isClear([tx,up],t.q,boxes))continue;
