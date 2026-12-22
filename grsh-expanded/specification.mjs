@@ -220,7 +220,7 @@ export function specificationPrintRows(project,spec=specificationRows(project)){
   ['auto',e.id].includes(project.settings.smartAvrController??'auto'));
  const avr=!alternate&&project.settings.avr&&project.settings.scheme!=='one'&&/^(?:Systeme\s*PLC(?:\s*(?:SR[12]|S250))?)?$/i.test(text(project.survey?.avrType));
  const items=[...spec.rows,...spec.issues,...spec.materials];
- if(avr)items.push({name:'АВР SystemePLC',category:'equipment',qty:1,unit:'компл.',designation:'',section:'rows',status:'engineering',avrKit:true});
+ if(avr)items.push({name:'АВР SystemePLC',ref:'АВР на SystemePLC',category:'equipment',qty:1,unit:'компл.',designation:'',section:'rows',status:'engineering',avrKit:true});
  for(const category of rank){
   let seq=0;
   for(const item of items){
