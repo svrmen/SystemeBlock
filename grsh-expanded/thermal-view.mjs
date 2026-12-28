@@ -4,6 +4,20 @@ export {thermalCsv} from './thermal-model.mjs';
 const E=value=>String(value??'').replace(/[&"'<>]/g,c=>({'&':'&amp;','"':'&quot;',"'":'&#39;','<':'&lt;','>':'&gt;'}[c]));
 const fmt=(n,d=2)=>Number.isFinite(n)?n.toLocaleString('ru-RU',{maximumFractionDigits:d}):'—';
 const wat=n=>n===null||n===undefined?'—':(n>0&&n<.005?'&lt;0,005':fmt(n));
+// Independent nameplate sum of feeders, distinct from any coincident operating case.
+export function feederLossSummary(rows){
+ const feeders=rows.filter(r=>r.role==='feeder');
+ const sum=key=>{const values=feeders.map(r=>r[key]).filter(Number.isFinite);return {w:feeders.length&&!values.length?null:values.reduce((a,b)=>a+b,0),missing:feeders.length-values.length}};
+ const rated=sum('ratedW'),operating=sum('w');
+ return {count:feeders.length,ratedW:rated.w,operatingW:operating.w,ratedMissing:rated.missing,operatingMissing:operating.missing};
+}
+const lossText=n=>Number.isFinite(n)?n>0&&n<.005?'&lt;0,005':n.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2}):'—';
+const lossAttr=n=>Number.isFinite(n)?n:'';
+function feederAmount(summary,kind,compact=false){
+ const rated=kind==='rated',value=rated?summary.ratedW:summary.operatingW,missing=rated?summary.ratedMissing:summary.operatingMissing;
+ const hint=missing?` title="Нет данных: ${missing} из ${summary.count}"`:'';
+ return `<span data-th-feeder-${kind}="${lossAttr(value)}" data-th-missing="${missing}"${hint}>${lossText(value)} Вт</span>${missing?(compact?' *':' · без данных: '+missing):''}`;
+}
 const phaseText=a=>a.map(x=>fmt(x)).join(' / ');
 const tabs={devices:'Аппараты',wires:'Шины и перемычки',joints:'Стыки',panels:'По колоннам'};
 const lab={devicesW:'Аппараты',copperW:'Медь',contactsW:'Стыки',auxW:'Доп. потери'};
@@ -49,7 +63,40 @@ const sty=`
 .th-root .th-method{max-width:980px}.th-root a{color:var(--green)}.th-root .th-about{line-height:1.5;font-size:12px;color:var(--label)}.th-root .th-subhead{margin-top:16px}
 .th-root .th-warn{color:var(--warn)}.th-root .th-nav b{font-weight:600;color:#527181;margin-left:4px}
 @media(max-width:860px){.th-root{padding:12px}.th-root .th-nav .th-issue-toggle{margin-left:2px}.th-root .th-kpi{padding:11px}.th-root .th-kpi strong{font-size:19px}}
-@media print{.th-root .th-kpi.th-total,.th-root .th-total small{color:#143e37}.th-root .th-table-wrap,.th-root .th-panel-grid{max-height:none;overflow:visible}.th-root .th-nav,.th-root [data-th-csv]{display:none}.th-root tr{break-inside:avoid}.th-root table{font-size:9px}}
+.th-root{padding:10px 14px}
+.th-root .th-head{margin-bottom:6px;gap:8px}.th-root .th-head h2{font-size:17px}
+.th-root [data-th-csv]{padding:6px 10px}
+.th-root .th-kpis{gap:6px}.th-root .th-kpi{padding:7px 10px;border-radius:7px}.th-root .th-kpi strong{font-size:19px;margin:3px 0}
+.th-root .th-key{font-size:11px}.th-root .th-kpi small{font-size:10px}
+.th-root .th-notice{margin:6px 0;padding:7px 10px;font-size:12px}
+.th-root .th-guide{margin:6px 0;padding:7px 10px}
+.th-root .th-compare{font-size:11px;gap:3px 18px}
+.th-root .th-compare-note{font-size:11px;line-height:1.35;margin-top:3px}
+.th-root .th-panel .th-feeder-number{font-variant-numeric:tabular-nums;white-space:normal;line-height:1.3}
+.th-root .th-panel .th-feeder-number span{color:inherit;font-weight:650}
+.th-root .th-main-summary td.th-w,.th-root .th-main-summary td[data-th-nominal-w]{white-space:nowrap}
+.th-root .th-main-controls{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px 12px;margin:7px 0}
+.th-root .th-main-controls label{min-width:120px}.th-root .th-main-controls select{max-width:290px}.th-root .th-main-controls input[type=number]{max-width:92px}
+.th-root .th-main-controls label input,.th-root .th-main-controls label select{margin-top:3px;padding:5px}
+.th-root .th-panel-grid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:5px;margin-top:3px;max-height:147px}
+.th-root .th-panel{padding:6px}.th-root .th-panel b{margin:3px 0;font-size:14px}.th-root .th-panel small{font-size:10px}.th-root .th-panel .th-bar{margin-top:3px}
+.th-root .th-main-summary .th-table-wrap{max-height:44vh;margin:4px 0 7px;min-height:0}
+.th-root .th-main-summary th,.th-root .th-main-summary td{padding:6px 8px}
+.th-root .th-main-summary td:nth-child(2){min-width:108px}
+.th-root .th-main-summary td span.th-id{display:inline;margin-left:4px}.th-root .th-main-summary td small{margin-top:0;font-size:10px}
+.th-root .th-main-controls label{display:grid;gap:3px}.th-root .th-panel small{display:block;white-space:nowrap;line-height:1.45}
+.th-root .th-main-summary table{min-width:380px}
+.th-root .th-main-summary td.th-w{font-size:14px}
+.th-root .th-advanced{margin:6px 0;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#f7fafb}
+.th-root .th-advanced>summary{font-size:13px;font-weight:650}
+.th-root .th-advanced:not([open])>:not(summary){display:none}
+.th-root .th-advanced .th-controls{margin:6px 0}
+.th-root .th-advanced .th-controls:not(.th-joint-controls) label:first-child{grid-column:span 1}
+.th-root .th-advanced[open] .th-table-wrap{background:white}
+.th-root .th-issue-toggle{display:flex;align-items:center;gap:5px}
+.th-root .th-issue-toggle input{margin:0}
+@media(max-width:900px){.th-root{padding:8px}.th-root .th-kpi strong{font-size:16px}.th-root .th-kpis{grid-template-columns:repeat(auto-fit,minmax(100px,1fr))}}
+@media print{.th-root .th-kpi.th-total,.th-root .th-total small{color:#143e37}.th-root .th-table-wrap,.th-root .th-panel-grid,.th-root .th-main-summary .th-table-wrap{max-height:none;overflow:visible}.th-root .th-nav,.th-root [data-th-csv]{display:none}.th-root tr{break-inside:avoid}.th-root table{font-size:9px}}
 `;
 const flags=r=>r.w===null?'<div class="th-flag">'+(r.group==='copper'?'Введите длину и сечение':r.group==='joint'?'Введите сопротивление':r.group==='aux'?'Введите потери':'Введите номинальные потери')+'</div>':'';
 const categoryModes={category2:'II категория · 50/50',reserve1:'Резерв · работает ввод 1',reserve2:'Резерв · работает ввод 2'};
@@ -133,23 +180,27 @@ function draw(m,state,project){
  const max=Math.max(.001,...m.panels.map(c=>c.knownW??0));
  const picked=m.panels.find(c=>c.id===state.filter);
  const overloaded=sections.filter(s=>s.source&&!s.coincident);
+ const feeders=feederLossSummary(m.devices);
+ const operatingLabel=t.mode==='category2'?'Учтено при 50/50':t.mode==='reserve1'||t.mode==='reserve2'?'Учтено в резерве':overloaded.length?'Раздельная оценка Iраб':'Учтено при Iраб';
  const through=picked?[...m.wires.filter(r=>r.panelId===picked.id&&r.kind==='main'),
   ...m.joints.filter(r=>r.panelId===picked.id&&r.id.startsWith('cross:'))]:[];
  const throughW=through.filter(r=>r.w!==null).reduce((a,r)=>a+r.w,0);
  const downstream=picked?.knownW==null?null:Math.max(0,picked.knownW-throughW);
  const list=m[tab].filter(r=>(!picked||(tab==='panels'?r.id:r.panelId)===picked.id)&&
   (!state.only||(tab==='panels'?r.missing:r.w===null)));
+ const devices=m.devices.filter(r=>(!picked||r.panelId===picked.id)&&(!state.only||r.w===null));
  const unresolved=m.devices.filter(d=>d.w===null).length,unresolvedR=m.joints.filter(r=>r.w===null).length,
   missingCu=m.wires.filter(r=>r.w===null).length,missingAux=m.auxiliaries.filter(r=>r.w===null).length;
  const detail=[[unresolved,'Аппараты без P'],[unresolvedR,'Стыки без R'],[missingCu,'Подводы без размеров'],[missingAux,'Колонны без доп. потерь']].filter(v=>v[0]).map(([n,k])=>k+': '+n);
  return `<div class="th-root"><style>${sty}</style>
- <div class="th-head"><div><div class="th-kicker">Тепловыделение · НКУ</div><h2>Баланс потерь мощности</h2></div>
+ <div class="th-head"><h2>Потери мощности, Вт</h2>
  <button type="button" class="primary" data-th-csv>Скачать расчёт CSV</button></div>
- ${blocked?'<div class="th-notice" role="alert" data-th-blocked><b>Нет расчёта.</b> '+E(m.blockedReason)+'</div>':`<div class="th-kpis"><div class="th-kpi th-total"><span>${label}</span><strong>${wat(z.knownW)} <em>Вт</em></strong><small>${z.complete?'Суммарные потери':'Учтённые потери'}</small></div>
+ ${blocked?'<div class="th-notice" role="alert" data-th-blocked><b>Нет расчёта.</b> '+E(m.blockedReason)+'</div>':`<div class="th-kpis"><div class="th-kpi th-total"><span>${label}</span><strong>${wat(z.knownW)} <em>Вт</em></strong><small>${overloaded.length?'Сумма оценок, не одновременный режим':z.complete?'Суммарные потери':'Учтённые потери'}</small></div>
  ${Object.keys(lab).map((k,i)=>`<div class="th-kpi">${badge(lab[k],k)}<strong>${wat(z[k])} <em>Вт</em></strong><small>${['Позиций: '+m.devices.length,'Участков: '+m.wires.length,'Групп: '+m.joints.length,'Колонн: '+m.auxiliaries.filter(r=>r.kind!=='meter').length][i]}</small></div>`).join('')}</div>
  <div class="th-guide"><div class="th-compare">
- <span>Все отходящие при 100% In: <b>${scenario(q.peakW,q.peakComplete)}</b></span>
- <span>С учётом ввода (${fmt(t.requestedPct)}%): <b>${scenario(q.balancedW,q.balancedComplete)}</b></span></div>
+ <span>Отходящие при 100% In (отдельно): <b>${feederAmount(feeders,'rated')}</b></span>
+ <span>${operatingLabel} (отходящие): <b>${feederAmount(feeders,'operating')}</b></span></div>
+ <p class="th-compare-note">Загрузка 100% - запрос до ограничения тока секции. Потери при In не складываются с общими путями в единый режим. В колоннах: Отх. In / Iраб.</p>
  </div>
  ${overloaded.length?'<div class="th-notice" role="status"><b>'+(peak?'100% отходящих не являются одновременной нагрузкой':'Нагрузка выше предела ввода')+'</b>. '+
   overloaded.map(s=>'Секция '+E(s.section)+': '+fmt(s.demandA)+' А при доступных '+fmt(s.limit)+' А').join(' · ')+
@@ -157,11 +208,32 @@ function draw(m,state,project){
  ${!z.count?'<div class="th-notice">Добавьте аппараты на схему и выполните компоновку НКУ.</div>':
  detail.length?`<div class="th-notice" role="status"><b>Для расчёта заполните:</b> ${detail.join(' · ')}</div>`:''}
  `}
+ <div class="th-main-controls">
+ <label>Режим расчёта${select('mode',t.mode,'Сценарий тока',choices)}</label>
+ <label>Запрос отходящих, %${input('loadPct',t.loadPct,'100','Загрузка отходящих до ограничения тока секции, %',{max:100})}</label>
+ </div>
+ ${blocked?'':`<div class="th-head th-subhead"><h3>Распределение по колоннам</h3>${picked?' <button type="button" data-th-reset>Показать все</button>':''}</div>
+ <div class="th-panel-grid">${m.panels.map((c,i)=>{const f=feederLossSummary(m.devices.filter(d=>d.panelId===c.id));return `<button type="button" class="th-panel" data-th-panel="${i}" data-th-panel-id="${E(c.id)}" aria-pressed="${picked===c}">
+ <span>${panelLabel(c)}</span><b>${wat(c.knownW)} Вт</b><small>${c.deviceCount} ап. · ${overloaded.length?'оценка':c.missing?'учтено':'всего'}</small>${c.missing?`<small>Нет данных: ${c.missing}</small>`:''}
+ <small class="th-feeder-number">Отх. In: ${feederAmount(f,'rated',true)}</small>
+ <small class="th-feeder-number">Отх. Iраб: ${feederAmount(f,'operating',true)}</small>
+ <span class="th-bar">${Object.keys(lab).map(k=>`<i title="${lab[k]}: ${fmt(c[k])} Вт" style="background:${colors[k]};width:${100*(c[k]??0)/max}%"></i>`).join('')}</span></button>`}).join('')}</div>
+
+ ${picked?'<div class="th-guide th-panel-balance"><b>'+panelLabel(picked)+'</b> · '+
+  'Главная шина через панель и её межпанельные стыки: <b>'+wat(throughW)+' Вт</b> · '+
+  'Аппараты, местные пути и прочие потери: <b>'+wat(downstream)+' Вт</b>.'+
+  (through.some(r=>r.w===null)?' В транзите есть участки без данных.':'')+
+  (picked.missing?' Сумма неполная.':'')+'</div>':''}
+ `}
+ <details class="th-advanced" data-th-advanced ${state.advanced?'open':''}><summary>Дополнительные расчёты и параметры${issues.length?' · '+issues.length+' проверок':''}</summary>
+ <div class="th-guide"><div class="th-compare">
+ <span>Сумма независимых максимальных оценок: <b>${scenario(q.peakW,q.peakComplete)}</b> (не одновременный режим)</span>
+ <span>По доступному току ввода (${fmt(t.requestedPct)}%): <b>${scenario(q.balancedW,q.balancedComplete)}</b></span>
+ </div><p>Первое значение объединяет независимые максимумы отходящих и оценки общих путей. Оно не является тепловыделением щита при одновременной нагрузке.</p></div>
  <div class="th-controls">
- <label>Расчёт в таблицах${select('mode',t.mode,'Сценарий тока',choices)}</label>
- <label>Загрузка отходящих, %${input('loadPct',t.loadPct,'100','Загрузка отходящих, %',{max:100})}</label>
  <label>Температура меди, °C${input('temperature',t.temperature,'70','Температура меди, °C',{min:-50,max:200})}</label>
  <label>Коэффициент Rас/Rdc${input('kAC',t.kAC,'1','Коэффициент AC для меди',{min:1,max:10})}</label>
+ <button type="button" data-th-bus>Подбор и сечения шин</button>
  </div>
  ${blocked?'':category?categoryBalance(m):`<p>${sections.map(s=>`<b>Секция ${E(s.section)}</b> · ${E(s.source??'нет ввода')} · запрос ${fmt(s.demandA)} А / предел ${fmt(s.limit)} А · авто ${fmt(s.loadPct)} % In · L1 / L2 / L3 / N: ${phaseText(s.amps)} А`).join('<br>')}</p>
  `}
@@ -174,27 +246,24 @@ function draw(m,state,project){
  <label>Единое R, мкОм${input('jointUOhm',t.jointUOhm,'По типу','Общее R всех стыков, выше приоритета типа',{min:.000001,max:1e6})}</label>
  </div>
  </details>
- ${blocked?'':`<div class="th-head th-subhead"><h3>Распределение по колоннам</h3>${picked?' <button type="button" data-th-reset>Показать все</button>':''}</div>
- <div class="th-panel-grid">${m.panels.map((c,i)=>`<button type="button" class="th-panel" data-th-panel="${i}" aria-pressed="${picked===c}">
- <span>${panelLabel(c)}</span><b>${wat(c.knownW)} Вт</b><small>${c.deviceCount} ап. · ${c.missing?'Не заполнено: '+c.missing:'Потери'}</small>
- <span class="th-bar">${Object.keys(lab).map(k=>`<i title="${lab[k]}: ${fmt(c[k])} Вт" style="background:${colors[k]};width:${100*(c[k]??0)/max}%"></i>`).join('')}</span></button>`).join('')}</div>
- <div class="th-nav">${Object.entries(tabs).map(([k,v])=>`<button type="button" data-th-tab="${k}" aria-pressed="${tab===k}">${v} <b>${m[k].length}</b></button>`).join('')}
- <label class="th-issue-toggle"><input type="checkbox" data-th-issues ${state.only?'checked':''}>Только незаполненные</label></div>
- ${picked?'<div class="th-guide th-panel-balance"><b>'+panelLabel(picked)+'</b> · '+
-  'Главная шина через панель и её межпанельные стыки: <b>'+wat(throughW)+' Вт</b> · '+
-  'Аппараты, местные пути и прочие потери: <b>'+wat(downstream)+' Вт</b>.'+
-  (through.some(r=>r.w===null)?' В транзите есть участки без данных.':'')+
-  (picked.missing?' Сумма неполная.':'')+'</div>':''}
- `}
- <div class="th-table-wrap"><table><thead><tr><th>Колонна</th>${headers[tab].map(k=>'<th>'+k+'</th>').join('')}</tr></thead><tbody>
+ ${issues.length?`<details class="th-guide"><summary>Проверки расчёта · ${issues.length}</summary>${issues.map(s=>`<p>${E(s)}</p>`).join('')}</details>`:''}
+ <div class="th-nav">${Object.entries(tabs).map(([k,v])=>`<button type="button" data-th-tab="${k}" aria-pressed="${tab===k}">${v} <b>${m[k].length}</b></button>`).join('')}</div>
+ <div class="th-table-wrap th-detail-wrap"><table><thead><tr><th>Колонна</th>${headers[tab].map(k=>'<th>'+k+'</th>').join('')}</tr></thead><tbody>
  ${list.map(r=>{const c=tab==='panels'?r:m.panels.find(x=>x.id===r.panelId);return `<tr><td><b>${c?.n??'—'}</b></td>${rowRender[tab](r,t,blocked)}</tr>`}).join('')||
  `<tr><td colspan="${headers[tab].length+1}">${state.only?'Все данные заполнены.':'Нет строк для выбранных условий.'}</td></tr>`}
  </tbody></table></div>
+ <p class="th-about">${notes[tab]||''}</p></details>
+ <section class="th-main-summary" aria-label="Тепловыделение аппаратов">
+ <div class="th-head th-subhead"><h3>Тепловыделение аппаратов${picked?' · '+panelLabel(picked):''}</h3>
+ <label class="th-issue-toggle"><input type="checkbox" data-th-issues ${state.only?'checked':''}>Только незаполненные</label></div>
+ <div class="th-table-wrap th-summary-wrap"><table><thead><tr><th>Колонна</th><th>Аппарат</th><th>In, А</th><th>Iраб, А</th><th>Pном при In, Вт</th><th>Pраб при Iраб, Вт</th></tr></thead><tbody>
+ ${devices.map(r=>`<tr data-th-summary-device="${E(r.id)}"><td>${m.panels.find(c=>c.id===r.panelId)?.n??'—'}</td><td><b>${E(r.name)}</b> <span class="th-id">${E(r.frame)} · ${r.poles}P</span><small>${E(r.ref||'Нет артикула')}</small></td><td>${fmt(r.rated)}</td><td>${fmt(r.currentA)}</td><td data-th-nominal-w="${lossAttr(r.ratedW)}">${lossText(r.ratedW)}${r.ratedW===null?'<small class="th-warn">Нет данных</small>':''}</td><td class="th-w" data-th-operating-w="${lossAttr(r.w)}">${lossText(r.w)}${r.w===null&&!blocked?'<small class="th-warn">Нет данных</small>':''}</td></tr>`).join('')||`<tr><td colspan="6">${state.only?'Все данные заполнены.':'Нет аппаратов для выбранных условий.'}</td></tr>`}
+ </tbody></table></div></section>
  </div>`;
 }
 export function thermalHtml(project){return draw(thermalModel(project),{tab:'devices'},project)}
 const remembered=new WeakMap();
-export function renderThermal(surface,project,{change,download}={}){
+export function renderThermal(surface,project,{change,download,showBus}={}){
  const previous=remembered.get(surface);
  const state=previous?.project===project?previous:{project,tab:'devices',only:false,filter:undefined};
  remembered.set(surface,state);
@@ -204,13 +273,16 @@ export function renderThermal(surface,project,{change,download}={}){
  surface.innerHTML=draw(m,state,project);
  if(!surface.querySelectorAll)return m;
  const on=(selector,type,cb)=>surface.querySelectorAll(selector).forEach(el=>el[type]=()=>cb(el));
- const again=()=>renderThermal(surface,project,{change,download});
- const scroll=surface.querySelector('.th-table-wrap:not(.th-flow-table)');
+ const again=()=>renderThermal(surface,project,{change,download,showBus});
+ const scroll=surface.querySelector('.th-detail-wrap');
+ const summaryScroll=surface.querySelector('.th-summary-wrap');
  if(state.restore&&scroll){
-  surface.scrollTop=state.restore.top;scroll.scrollTop=state.restore.y;scroll.scrollLeft=state.restore.x;
+  surface.scrollTop=state.restore.top;scroll.scrollTop=state.restore.y;scroll.scrollLeft=state.restore.x;if(summaryScroll)summaryScroll.scrollTop=state.restore.summaryY||0;
   state.restore=null;
  }
- on('[data-th-tab]','onclick',el=>{state.tab=el.dataset.thTab;again()});
+ on('[data-th-advanced]','ontoggle',el=>{state.advanced=el.open});
+ on('[data-th-bus]','onclick',()=>showBus?.());
+ on('[data-th-tab]','onclick',el=>{state.tab=el.dataset.thTab;state.advanced=true;again()});
  on('[data-th-panel]','onclick',el=>{const id=m.panels[+el.dataset.thPanel].id;state.filter=state.filter===id?undefined:id;again()});
  on('[data-th-reset]','onclick',()=>{state.filter=undefined;again()});
  on('[data-th-issues]','onchange',el=>{state.only=el.checked;again()});
@@ -228,7 +300,7 @@ export function renderThermal(surface,project,{change,download}={}){
    if(area!=='settings')t[area]={...t[area],[id]:row};
    p.thermal=t;
   };
-  state.restore={top:surface.scrollTop,y:scroll?.scrollTop??0,x:scroll?.scrollLeft??0};
+  state.restore={top:surface.scrollTop,y:scroll?.scrollTop??0,x:scroll?.scrollLeft??0,summaryY:summaryScroll?.scrollTop??0};
   if(change)change(update);else{update(project);again()}
  });
  return m;

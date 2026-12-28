@@ -133,6 +133,7 @@ function barriers(g,nodes){
    const h=Math.max(8,s.size)*1.17,w=Math.max(8,s.size)*.9*s.text.length*(s.widthFactor||1);
    if(boxes.some(a=>a.id===s.id&&a.l<=s.x&&s.x<=a.r&&a.t<=s.y&&s.y<=a.b))continue;
    add({x:s.x-w/2,y:s.y-h/2,w,h},null,2.1);
+   boxes.at(-1).caption=true;
   }else if(s.type==='rect'&&['SMART_DI_FILL','SMART_DO_FILL','SMART_TCP_FILL','SMART_CONTACT'].includes(s.layer)){
    if(!boxes.some(a=>a.l<s.x&&a.t<s.y&&a.b>by(s)&&a.r>rx(s)))add(s,null);
   }
@@ -288,7 +289,7 @@ function planUlpBundles(edges,nodes,panels,boxes,bounds,existing){
     if(mode==='side'&&rows.some(r=>r.length>1))continue;
     for(const lead of mode==='side'?[0]:[16,28,44,62])for(const foot of [14,24,36]){
      const paths=[],segments=[];
-     let score=0,intersections=0,validPlan=true;
+     let score=0,intersections=0,existingCross=0,validPlan=true;
      for(const [i,item] of items.entries()){
       const {s,t,a,b}=item,rank=side===1?n-i-1:i;
       const trunk=base+side*(s.y>targetY?n-1-rank:rank)*pitch,tail=targetY+foot+rank*pitch;
@@ -304,7 +305,7 @@ function planUlpBundles(edges,nodes,panels,boxes,bounds,existing){
        const part=span(points[j-1],points[j]),except=j===1?a.card?.id??a.id:j===points.length-1?b.card?.id??b.id:null;
        if(!isClear(points[j-1],points[j],obstacles,except)){validPlan=false;break;}
        for(const old of segments)intersections+=cost(part,old);
-       for(const old of occupied)score+=cost(part,old)*500;
+       for(const old of occupied){const c=cost(part,old);score+=c*1500;existingCross+=c;}
        if(!Number.isFinite(score+intersections)){validPlan=false;break;}
        score+=part.r-part.l+part.b-part.t+44;
        lines.push(part);
@@ -318,7 +319,7 @@ function planUlpBundles(edges,nodes,panels,boxes,bounds,existing){
      // The first completely clear run on the preferred side avoids individual
      // detours to save just a few millimetres. Use the same conventions on
      // subsequent panels of the row.
-     if(!intersections&&score<Infinity&&pitch===8&&side===primary)break search;
+     if(!intersections&&!existingCross&&score<Infinity&&pitch===8&&side===primary)break search;
     }
    }
   }
@@ -490,7 +491,7 @@ function planBindings(edges,boxes,fixed){
 // Compressed rectilinear grid. The centre of each padded obstacle is sampled,
 // so a long move between neighbouring coordinates cannot jump over a label.
 // A* costs favour few bends, independent traces and perpendicular crossings.
-function router(bounds,boxes,edges,existing){
+function router(bounds,boxes,edges,existing,refine=false){
  const xs=[bounds.l,bounds.r],ys=[bounds.t,bounds.b];
  for(const o of boxes){xs.push(o.l,(o.l+o.r)/2,o.r);ys.push(o.t,(o.t+o.b)/2,o.b);}
  for(const e of edges)for(const t of [e.aLead,e.bLead])if(t){
@@ -502,6 +503,10 @@ function router(bounds,boxes,edges,existing){
  const tails=new Map();
  for(const a of existing){
   for(const [x,y] of a.points){xs.push(x);ys.push(y);}
+  if(refine)for(let i=1;i<a.points.length;i++){
+   const [x,y]=a.points[i];
+   if(x===a.points[i-1][0])xs.push(x-6,x+6);else ys.push(y-6,y+6);
+  }
   if(a.port==='ulp'&&a.bundle)tails.set(a.bundle.key,Math.max(tails.get(a.bundle.key)??0,a.bundle.tail));
  }
  for(const y of tails.values())ys.push(y+12,y+22);
@@ -589,16 +594,17 @@ function router(bounds,boxes,edges,existing){
    }
    const next=(to,vert,len)=>{
     if(solid[to])return;
-    const turn=(pos>=N)!==vert?32:0;
+    const turn=(pos>=N)!==vert?(refine?48:32):0;
     // Sharing even one short grid edge visually joins independent circuits.
     // Prefer a perpendicular crossing or a wider detour over that ambiguity.
     const cell=Math.min(k,to);
     const line=(cross[cell]&(vert?2:1))?5000+len*80:
-     occ[cell+(vert?N:0)]?(binding?len*80+1200:len*9+20):0;
+     occ[cell+(vert?N:0)]?(refine==='lane'?1000+len*14:binding?len*80+1200:len*9+20):0;
     // A transverse feeder is cheap to draw individually but turns an
     // adjacent 20-DI bundle into a lattice. Route transit buses around
     // the whole fan before considering an unavoidable crossing.
-    const crossing=(dry[to]&(vert?1:2))?510:
+    const crossing=refine?(cross[to]&(vert?1:2)?(dry[to]?1800:950):0):
+     (dry[to]&(vert?1:2))?510:
      (cross[to]&(vert?1:2))?(binding?405:upstream&&Y[Math.floor(to/w)]<300?1450:
        (ethercat||interpanel)&&(cross[to]&(vert?4:8))?175:20):0;
     // An EtherCAT daisy chain can bypass the bottom of a populated
@@ -617,6 +623,190 @@ function router(bounds,boxes,edges,existing){
  return find;
 }
 
+// Only reconsider real conflicts after the last jack and every dry contact has
+// a route. Fixed addresses, endpoints, open leads, short jumpers and approved
+// ULP groups must stay intact. The optional pass is bounded for large boards.
+function spansOf(points){
+ const out=[];
+ for(let i=1;i<points.length;i++){
+  const [x,y]=points[i-1],[u,v]=points[i];
+  out.push({l:Math.min(x,u),r:Math.max(x,u),t:Math.min(y,v),b:Math.max(y,v),h:y===v});
+ }
+ return out;
+}
+function conflicts(lines,others,kind){
+ let count=0,same=0,close=0,overlap=0,touch=0;
+ for(const a of lines)for(const obj of others)for(const b of obj.lines){
+  const dx=Math.min(a.r,b.r)-Math.max(a.l,b.l),dy=Math.min(a.b,b.b)-Math.max(a.t,b.t);
+  if(a.h===b.h){
+   if((a.h?dx:dy)<.001)continue;
+   const gap=-(a.h?dy:dx);
+   if(gap<.001)overlap++;
+   else if(gap<4&&(a.h?dx:dy)>5)close++;
+  }else if(dx>=-.001&&dy>=-.001){
+   count++;if(obj.kind===kind)same++;
+   const v=a.h?b:a,h=a.h?a:b;
+   if(!(v.l>h.l+.001&&v.l<h.r-.001&&h.t>v.t+.001&&h.t<v.b-.001))touch++;
+  }
+ }
+ return {count,same,close,overlap,touch,rank:overlap*500+same*6+count};
+}
+const lengthOf=parts=>parts.reduce((sum,z)=>sum+z.r-z.l+z.b-z.t,0);
+function stub(p,v){
+ const k=Math.min(1,8/Math.max(.001,Math.abs(p[0]-v[0])+Math.abs(p[1]-v[1])));
+ return [p[0]+(v[0]-p[0])*k,p[1]+(v[1]-p[1])*k];
+}
+function routeGrid(entry,others,bounds,boxes,refinement=true){
+ const {points:pts,wire}=entry,p=pts[0],q=pts.at(-1);
+ const first=stub(p,pts[1]),last=stub(q,pts.at(-2));
+ let start=first,end=last,tail=[q],head=[p];
+ // Preserve the reserved upper part of any assigned riser. Search below
+ // that point, where a gateway might otherwise cross the entire ULP bank.
+ if(wire.fan?.bayKind){
+  const i=entry.lines.findIndex(s=>!s.h&&s.l===wire.fan.riser&&s.b-s.t>220);
+  if(i<0)return;
+  const z=entry.lines[i],tip=[z.l,Math.max(z.t+190,Math.min(z.b-9,bounds.t+450))];
+  if(pts[i][1]<pts[i+1][1]){head=pts.slice(0,i+1);start=tip;}
+  else{tail=pts.slice(i+1);end=tip;}
+ }
+ // Crop only the search grid. Evaluate the result against the complete scene.
+ const xs=pts.map(v=>v[0]),ys=pts.map(v=>v[1]);
+ const l=Math.max(bounds.l,Math.min(...xs)-520),r=Math.min(bounds.r,Math.max(...xs)+520);
+ const t=Math.max(bounds.t,Math.min(...ys)-155),b=Math.min(bounds.b,Math.max(...ys)+245);
+ if([start,end].some(([x,y])=>x<l||x>r||y<t||y>b))return;
+ const blocks=boxes.filter(o=>o.l<=r&&o.r>=l&&o.t<=b&&o.b>=t);
+ const fixed=[];
+ for(const o of others)for(const z of o.lines){
+  if(z.l>r||z.r<l||z.t>b||z.b<t)continue;
+  fixed.push({points:[[Math.max(l,z.l),Math.max(t,z.t)],[Math.min(r,z.r),Math.min(b,z.b)]],port:o.kind});
+ }
+ if(blocks.length+fixed.length>1100)return;
+ const tips=[{aLead:{p,q:start},bLead:{p:q,q:end}}];
+ const find=router({l,r,t,b},blocks,tips,fixed,refinement);
+ const middle=find(start,end,false,false,false,false,false);
+ if(!middle||middle.some((v,i)=>i&&!isClear(v,middle[i-1],blocks)))return;
+ const trial=simplify([...head,...middle,...tail]);
+ if(trial.length<2||trial.length>Math.min(14,pts.length+6))return;
+ const inward=(u,v,w)=>(v[0]-u[0])*(w[0]-u[0])+(v[1]-u[1])*(w[1]-u[1])>0;
+ if(!inward(p,first,trial[1])||!inward(q,last,trial.at(-2)))return;
+ // A connected up-link in a specified side bay must keep a vertical trunk there.
+ if(wire.fan?.bayKind){
+  const x=wire.fan.riser;
+  if(!spansOf(trial).some(z=>!z.h&&z.l===x&&z.b-z.t>180))return;
+ }
+ return trial;
+}
+export function clearWireCrossings(paths,bounds,boxes,panels=null){
+ if(paths.length>260)return;
+ const all=paths.flatMap(wire=>(wire.segments??[wire.points]).filter(pts=>pts?.length>=2)
+  .map(points=>({wire,points,kind:wire.kind||wire.port,lines:spansOf(points)})));
+ const othersFor=e=>all.filter(o=>o!==e);
+ function apply(e,pts){
+  e.points=pts;e.lines=spansOf(pts);e.wire.points=pts;
+  if(e.wire.segments)e.wire.segments=[pts];
+  if(e.wire.bundle?.direct)e.wire.bundle={...e.wire.bundle,rerouted:true};
+ }
+ // A panel may spill onto a second DIN rail below its normal mounting area.
+ // Move a long dry-contact run into a free lane alongside the printed rail
+ // captions, without swapping jacks or moving the cabinet / its labels.
+ if(panels){
+  const captions=boxes.filter(o=>o.caption);
+  for(const e of all){
+   const {wire,points:p}=e,owner=panels.get(wire.panelId)?.bbox;
+   if(!owner||wire.open||!wire.bundle?.direct||wire.bundle.paired||!['di','do'].includes(e.kind)||p.length!==6)continue;
+   const [a,u,v,z,w,b]=p;
+   if(u[1]!==v[1]||v[0]!==z[0]||z[1]!==w[1]||Math.abs(z[1]-v[1])<160||isClear(v,z,captions))continue;
+   const min=owner.x+10,max=owner.x+owner.w-10,others=othersFor(e),before=conflicts(e.lines,others,e.kind);
+   if(min>=max)continue;
+   const candidates=[min,max,...boxes.flatMap(o=>[o.l-6,o.r+6]),...others.flatMap(o=>o.lines.filter(k=>!k.h).flatMap(k=>[k.l-6,k.r+6]))];
+   let best=null,rank=Infinity;
+   for(const x of uniq(candidates).filter(x=>x>=min&&x<=max).sort((a,b)=>Math.abs(a-v[0])-Math.abs(b-v[0]))){
+    const c=[x,u[1]],d=[x,w[1]];
+    if(Math.abs(x-u[0])<4||Math.abs(x-w[0])<4||!isClear(u,c,boxes)||!isClear(c,d,boxes)||!isClear(d,w,boxes))continue;
+    const trial=[a,u,c,d,w,b],lines=spansOf(trial),after=conflicts(lines,others,e.kind);
+    if(after.overlap||after.touch>before.touch||after.count>before.count||after.close>before.close||after.same>before.same)continue;
+    const cost=after.rank*3000+Math.abs(x-v[0]);
+    if(cost<rank){rank=cost;best=trial;}
+   }
+   if(best){apply(e,best);wire.bundle.track=best[2][0];}
+  }
+ }
+ // A final horizontal EtherCAT approach can cross every short RTU
+ // bridge on the common IFM rail. Try a higher full-width approach with
+ // exactly the same terminal x-coordinates, not a detour between modules.
+ const railJumps=all.filter(o=>o.kind==='rtu'&&o.wire.jumper&&!o.wire.open);
+ if(panels&&railJumps.length)for(const e of all){
+  if(e.kind!=='ethercat'||e.wire.open||e.wire.jumper||e.wire.locked||e.wire.fan?.bayKind)continue;
+  const old=conflicts(e.lines,railJumps,e.kind);
+  if(!old.count)continue;
+  const {points:pts}=e,others=othersFor(e),before=conflicts(e.lines,others,e.kind);
+  const railLines=railJumps.flatMap(z=>z.lines);
+  for(let i=2;i<pts.length-1;i++){
+   const h=e.lines[i-1];
+   if(!h?.h||h.r-h.l<50)continue;
+   const hit=railLines.filter(z=>!z.h&&z.l>h.l+.001&&z.l<h.r-.001&&h.t>z.t+.001&&h.t<z.b-.001);
+   if(!hit.length)continue;
+   const top=Math.min(...hit.map(z=>z.t));
+   const a=pts[i-2],b=pts[i-1],c=pts[i],d=pts[i+1];
+   if(a[0]!==b[0]||c[0]!==d[0])continue;
+   // Higher, parallel tracks are available wherever nearby labels or
+   // another service cable push the landing away from the backplane.
+   const candidates=[...Array.from({length:25},(_,i)=>top-6-i),...boxes.map(z=>z.t-7),...others.flatMap(o=>o.lines.filter(z=>z.h).map(z=>z.t-7))].filter(y=>y<=top-6&&y>=top-112);
+   let best=null,rank=Infinity;
+   for(const y of uniq(candidates).sort((u,v)=>v-u)){
+    const B=[b[0],y],C=[c[0],y];
+    if(y<=bounds.t||(y-a[1])*(b[1]-a[1])<=0||(d[1]-y)*(d[1]-c[1])<=0||!isClear(i===2?stub(a,B):a,B,boxes)||!isClear(B,C,boxes)||!isClear(C,i===pts.length-2?stub(d,C):d,boxes))continue;
+    const trial=simplify([...pts.slice(0,i-1),B,C,...pts.slice(i+1)]),lines=spansOf(trial);
+    if(conflicts(lines,railJumps,e.kind).count>=old.count)continue;
+    const after=conflicts(lines,others,e.kind);
+    if(after.overlap||after.touch>before.touch||after.count>before.count||after.close>before.close||after.same>before.same)continue;
+    const cost=after.rank*3000+lengthOf(lines);
+    if(cost<rank){rank=cost;best=trial;}
+   }
+   if(best){apply(e,best);break;}
+  }
+ }
+ // An unobstructed single elbow can free the former straight switch port
+ // for a detour around a complete ULP group. No terminal is exchanged.
+ if(panels)for(const e of all){
+  const {wire,points:pts}=e;
+  if(e.kind!=='tcp'||!wire.fan||wire.fan.straight||wire.open||pts.length<4)continue;
+  const a=pts[0],b=pts.at(-1),corner=[b[0],a[1]];
+  if(pts[1][1]!==a[1]||pts.at(-2)[0]!==b[0]||(b[0]-a[0])*(pts[1][0]-a[0])<=0||Math.abs(b[0]-a[0])<10||a[1]-b[1]<10)continue;
+  const simple=[a,corner,b],other=othersFor(e),lines=spansOf(simple);
+  if(lengthOf(lines)>lengthOf(e.lines)+60||!isClear(stub(a,corner),corner,boxes)||!isClear(corner,stub(b,corner),boxes))continue;
+  const test=conflicts(lines,other,e.kind);
+  if(test.rank||test.close)continue;
+  apply(e,simple);wire.fan={riser:b[0],landing:b[0],lane:null,straight:true};
+ }
+ function refine(mode,limit,minCross){
+  const trouble=all.filter(e=>!e.wire.open&&!e.wire.jumper&&!e.wire.locked&&!e.wire.bundle?.paired&&
+   (e.kind!=='ulp'||panels&&!e.wire.bundle)&&e.points.length>2)
+   .map(e=>({e,rank:conflicts(e.lines,othersFor(e),e.kind).rank})).filter(x=>x.rank).sort((a,b)=>b.rank-a.rank);
+  for(const {e} of trouble.slice(0,limit)){
+   const other=othersFor(e),before=conflicts(e.lines,other,e.kind);
+   if(!before.rank||before.count<minCross)continue;
+   const wire=e.wire;
+   if(wire.fan?.straight&&!other.some(v=>v.wire.fan?.straight&&v.kind===e.kind))continue;
+   const trial=routeGrid(e,other,bounds,boxes,mode);
+   if(!trial)continue;
+   const lines=spansOf(trial),after=conflicts(lines,other,e.kind);
+   if(after.overlap||after.touch>before.touch||after.count>before.count||after.same>before.same||after.rank>=before.rank||after.close>before.close)continue;
+   if(lengthOf(lines)>lengthOf(e.lines)*1.45+Math.min(1350,400+100*(before.count-after.count)))continue;
+   apply(e,trial);
+   if(wire.fan){
+    const f={...wire.fan,straight:trial.length===3&&trial[1][0]===trial.at(-1)[0]};
+    const main=lines.filter(z=>!z.h).sort((a,b)=>b.b-b.t-a.b+a.t)[0];
+    if(main&&!f.bayKind)f.riser=main.l;
+    f.lane=f.straight?null:(e.kind==='ethercat'?trial[1]:trial.at(-2))[1];wire.fan=f;
+   }
+  }
+ }
+ refine(true,16,1);
+ // Once neighbouring traces settle, a small second pass can reroute a bus
+ // around an entire bank while retaining clearance around the new run.
+ if(panels)refine('lane',5,3);
+}
 function endSymbol(g,t,id,layer,continuation){
  const [x,y]=t.q;
  if(continuation){
@@ -789,11 +979,6 @@ function connect(g,edge,nodes,find){
  const broken=!paths.length;
  if(broken)for(const t of [u,v])if(t){
   paths.push([t.p,t.q]);endSymbol(g,t,edge.id,layer,filtered);
- }
- for(const pts of paths){
-  const first=g.shapes.length;
-  for(let i=1;i<pts.length;i++)stroke(g,pts[i-1],pts[i],layer,edge.id,proposed||broken);
-  cadPath(g,first,pts,{pitch:proposed||broken?27:0});
  }
  const reason=filtered?'Вне вида':edge.reason==='missingIfm'?'Нет IFM':edge.reason==='ambiguous'?'Выбор GW':
   edge.reason==='invalidGateway'?'Шлюз не назначен':open&&b?.kind==='avr'&&b.status==='missing'?'АВР не выбран':open?'Нет точки':broken?(edge.needsBay?'Нет свободного отсека':'Нет свободного пути'):edge.logicalOnly?'Логика АВР':unplaced?'Без места':proposed?'Проект':'Назначено';
@@ -1025,6 +1210,13 @@ export function drawSmartNetwork(g,network,{topY=74,topHeight=128,bottom=g.heigh
  replanGatewayRisers(ordered,nodes,panels,[...boxes,...contactBoxes],bounds,[...(smart.paths||[]),...readyPaths,...feeders]);
  alignSwitchFan([...later],nodes,boxes);
  for(const edge of later)record(edge);
+ const wires=[...drawing.paths,...drawing.mountPaths];
+ clearWireCrossings([...(smart.paths||[]),...wires],bounds,[...boxes,...contactBoxes],panels);
+ for(const wire of wires)for(const pts of wire.segments){
+  const first=g.shapes.length,dashed=wire.proposed||wire.open;
+  for(let i=1;i<pts.length;i++)stroke(g,pts[i-1],pts[i],wire.layer,wire.id,dashed);
+  cadPath(g,first,pts,{pitch:dashed?27:0});
+ }
  drawing.nodes=[...nodes.values()].filter(n=>!n.offView).map(n=>({id:n.id,kind:n.kind,label:n.title,
   cardId:n.card?.id??null,panelId:n.panelId,bbox:n.bbox?{...n.bbox}:null,logical:n.logical,status:n.status}));
  drawJacks(g,edges,nodes,drawing);

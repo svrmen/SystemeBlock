@@ -1,6 +1,9 @@
 import {fileStem} from './workspace.mjs';
 import {specificationPrintRows,specificationHeaders,specificationCategories} from './specification.mjs';
 import {serialize} from './core.mjs';
+import {buildThermalGeometry} from './thermomonitoring/geometry-adapter.mjs';
+import {readThermoState,thermoCalculationOptions} from './thermomonitoring/board-state.mjs';
+import {computeSnapshot,collectProjectEntries} from './thermomonitoring/project-bundle.mjs';
 
 const encode=new TextEncoder();
 const crcTable=Uint32Array.from({length:256},(_,i)=>{
@@ -73,7 +76,16 @@ export function specifications(boards){
  return {individual:rows.map(form),summary:form(combined),matrix};
 }
 
+// A single normal native DWG now contains all selected thermal sheets before its final spec.
+// The full ZIP carries ancillary thermal SVG/DXF/CSV/JSON, never duplicate native DWGs.
+export function thermalBundleSnapshot(project,boardId){
+ const stored=readThermoState(project);if(!stored.enabled)return null;
+ const geometry=buildThermalGeometry(project,{boardId}),state=readThermoState(project,geometry);if(!state.enabled)return null;
+ return computeSnapshot({geometry,project,boardId,selectedIds:state.selectedIds,options:{...thermoCalculationOptions(state),projectName:String(project.name||'НКУ').slice(0,96)}});
+}
 export async function exportFile(book,scope,kind,{dwg,progress=()=>{},cancelled=()=>false}={}){
+ // Keep stock JSON/CSV and thermal native requests on one immutable snapshot across await.
+ book=structuredClone(book);
  const all=scope==='all',boards=all?book.boards:[book.boards[book.active]];
  const stem=fileStem(all?book.name:boards[0].project.name);
  const json=()=>all?JSON.stringify(book,null,2):serialize(boards[0].project);
@@ -89,14 +101,26 @@ export async function exportFile(book,scope,kind,{dwg,progress=()=>{},cancelled=
   const name=fileStem(p.name),dir=all?String(i+1).padStart(2,'0')+' — '+name+'/':'';
   if(kind==='full')files.push([dir+name+'.nku.json',serialize(p)],[dir+name+' — спецификация.csv',spec.individual[i]]);
   progress((i+1)+' из '+boards.length+' · '+p.name);
+  let combinedDwgName=null;
   try{
    if(!p.devices.length&&!p.columns.length)throw Error('Щит пуст.');
    const blob=await dwg(p,Boolean(p.settings.smartPanel),book.name);
    if(!all&&kind==='dwg')return [name+'.dwg',blob,'application/acad'];
-   files.push([dir+name+'.dwg',blob]);
+   combinedDwgName=name+'.dwg';
+   files.push([dir+combinedDwgName,blob]);
   }catch(e){
    if(!all&&kind==='dwg')throw e;
    errors.push(p.name+' — '+e.message);
+  }
+  if(kind==='full'){
+   try{
+    const snap=thermalBundleSnapshot(p,'board-'+(all?i+1:book.active+1));
+    if(snap){
+     const thermal=await collectProjectEntries(snap,{includeNative:false,combinedDwgName,cancelled});
+     for(const entry of thermal.entries)files.push([dir+'Термомониторинг/'+entry.name,entry.content]);
+     for(const e of thermal.notes)errors.push(p.name+' · Термомониторинг · '+e);
+    }
+   }catch(e){errors.push(p.name+' · Термомониторинг — '+e.message);}
   }
  }
  if(cancelled())throw Error('Выгрузка отменена.');

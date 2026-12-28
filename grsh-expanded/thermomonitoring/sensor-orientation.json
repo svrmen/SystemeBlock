@@ -1,0 +1,161 @@
+{
+  "SM01001": {
+    "contactCenter": [
+      0,
+      4.75,
+      0
+    ],
+    "outwardAxis": [
+      0,
+      -1,
+      0
+    ],
+    "tangentAxis": [
+      0,
+      0,
+      1
+    ],
+    "tape": {
+      "type": "metal",
+      "widthMm": 8,
+      "thicknessMm": 0.2,
+      "directionAxis": [
+        1,
+        0,
+        0
+      ],
+      "center": [
+        0,
+        -0.45,
+        0
+      ],
+      "offsetNormalMm": 5.2,
+      "offsetTangentMm": 0,
+      "slotOpeningY": [
+        -0.85,
+        -0.05
+      ],
+      "slotWidthPassageMm": 8,
+      "minRecommendedBusSectionMm": [
+        25,
+        3
+      ],
+      "fitRequires": "Individual conductor, genuine broad-face mounting, continuous circumferential access and clearances; length/clip/pads not inferred."
+    },
+    "source": "Инструкция по применению SM01001 v2.pdf (2026-06-23), стр.2 §3.2.3 фотографии 5,7,9,13,14; РЭ A05 (2026-03-27), стр.7,10–13; SM01001.stp",
+    "appearance": {
+      "greenCase": true,
+      "cadColorSpecified": false,
+      "note": "Зеленый корпус подтвержден фотографией; красная/зеленая индикация выбора не цвет STEP."
+    },
+    "qualification": "verifiedNativeAxes"
+  },
+  "SM01002": {
+    "contactCenter": [
+      0,
+      0,
+      -31.8
+    ],
+    "outwardAxis": [
+      0,
+      0,
+      1
+    ],
+    "tangentAxis": [
+      0,
+      1,
+      0
+    ],
+    "attachment": "magnetic (magnetically suitable surface only), adhesive otherwise per manual",
+    "basePlaneZ": -29.9,
+    "probeTipZ": -31.8,
+    "note": "Кольцевая монтажная поверхность z=-29.9, центральный выступ на 1.9 мм дальше; точка контакта для визуализации на самом выступе. Не моделируем недокументированное сжатие, монтажный интерфейс требует проверки.",
+    "source": "SM01002_РЭ_A01.pdf, стр.6–7,11–13; SM01002.stp",
+    "qualification": "verifiedNativeAxes; mounting compression unresolved"
+  },
+  "SM01007": {
+    "contactCenter": [
+      0,
+      -8,
+      0
+    ],
+    "outwardAxis": [
+      0,
+      1,
+      0
+    ],
+    "tangentAxis": [
+      0,
+      0,
+      1
+    ],
+    "attachment": "double-sided tape to enclosure, not current-carrying conductor",
+    "source": "SM01007_РЭ_A02.pdf, стр.7,10; SM01007.stp",
+    "qualification": "verifiedNativeAxes; ambient sensing, in-plane orientation free"
+  },
+  "SM01016": {
+    "contactCenter": [
+      0,
+      -8,
+      0
+    ],
+    "outwardAxis": [
+      0,
+      1,
+      0
+    ],
+    "tangentAxis": [
+      0,
+      0,
+      1
+    ],
+    "thermalPadCenter": [
+      0,
+      -7.96,
+      16.5
+    ],
+    "attachment": "silicone strap through external lugs ±X; not metal tape",
+    "source": "SM01016_РЭ_A01.pdf, стр.7,10–12; SM01016.stp",
+    "qualification": "verifiedNativeAxes; silicone strap actual width/thickness not supplied"
+  },
+  "SM01010": {
+    "contactCenter": [
+      0,
+      -0.3,
+      10.5
+    ],
+    "outwardAxis": [
+      0,
+      1,
+      0
+    ],
+    "tangentAxis": [
+      0,
+      0,
+      1
+    ],
+    "tape": {
+      "type": "metal",
+      "widthMm": 12,
+      "thicknessMm": 0.2,
+      "directionAxis": [
+        1,
+        0,
+        0
+      ],
+      "center": [
+        0,
+        9.4,
+        0
+      ],
+      "offsetNormalMm": 9.7,
+      "offsetTangentMm": -10.5,
+      "slotOpeningY": [
+        8.7,
+        10.1
+      ]
+    },
+    "source": "SM01010_РЭ_A01.pdf, стр.7,11–13; SM01010.stp",
+    "qualification": "verifiedNativeAxes; partial discharge + temperature only if requested"
+  }
+}

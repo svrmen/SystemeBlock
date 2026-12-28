@@ -1,3 +1,4 @@
+import {compressedJson} from './compressed-json.mjs';
 import {modularAuxGeometry} from './smart-modular.mjs';
 import {withDoorMeters} from './smart-pm-drawing.mjs';
 import {opposedPreview} from './opposed-preview.mjs';
@@ -20,10 +21,7 @@ function cad(model){
  });
  const asset=fetch('./models/'+model+'.json.gz',{signal:controller.signal}).then(async r=>{
   if(!r.ok)throw Error('Не удалось загрузить CAD '+model);
-  const bytes=new Uint8Array(await r.arrayBuffer());
-  // Some servers already decode the asset via Content-Encoding.
-  const body=bytes[0]===31&&bytes[1]===139?new Response(bytes).body.pipeThrough(new DecompressionStream('gzip')):bytes;
-  return new Response(body).json();
+  return compressedJson(r);
  });
  const pending=Promise.race([asset,deadline]).then(data=>{
   const group=new THREE.Group(),center=data.min.map((v,i)=>(v+data.max[i])/2),matrix=new THREE.Matrix4().set(...CAD_AXES[model]);for(const part of data.meshes){if(!part.position.length||!part.index.length)continue;const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(part.position,3));if(part.normal?.length)geo.setAttribute('normal',new THREE.Float32BufferAttribute(part.normal,3));geo.setIndex(part.index);geo.translate(-center[0],-center[1],-center[2]);geo.applyMatrix4(matrix);if(!part.normal?.length)geo.computeVertexNormals();const molded=model.startsWith('CCB')&&!/(BZ|BLUE|GREEN|RED|ORANGE|YELLOW|WHITE)/i.test(part.name||''),color=molded?new THREE.Color(0x343b40):part.color?.length===3?new THREE.Color(...part.color):new THREE.Color(0x747d80),mesh=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color,metalness:.08,roughness:.52}));mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.shared=true;group.add(mesh)}if(!group.children.length)throw Error('Пустая модель '+model);
@@ -41,9 +39,11 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
  const originalGeometry=withDoorMeters(p,buildCabinetView(p)),opposed=previewOptions.opposed?opposedPreview(p,originalGeometry,previewOptions.aisle):null,g=opposed?{...originalGeometry,solids:opposed.solids}:originalGeometry,scene=new THREE.Scene();scene.background=new THREE.Color('#e8eef2');const canvas=document.createElement('canvas'),parameters={antialias:true,preserveDrawingBuffer:true};const context=canvas.getContext('webgl2',parameters);if(!context||context.isContextLost())throw Error('WebGL 2');const renderer=new THREE.WebGLRenderer({...parameters,canvas,context});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;container.append(renderer.domElement);
  const pmrem=new THREE.PMREMGenerator(renderer),room=new RoomEnvironment();const env=pmrem.fromScene(room,.04);scene.environment=env.texture;room.dispose();pmrem.dispose();
  scene.add(new THREE.HemisphereLight(0xe9f4ff,0x9aa9a6,1.5));const sun=new THREE.DirectionalLight(0xfff7ec,3.1);sun.position.set(-3000,7000,-5000);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);sun.shadow.camera.left=-10000;sun.shadow.camera.right=10000;sun.shadow.camera.top=6000;sun.shadow.camera.bottom=-6000;sun.shadow.camera.far=25000;sun.shadow.bias=-.0001;sun.shadow.normalBias=2;scene.add(sun);const fill=new THREE.DirectionalLight(0xddeeff,1.1);fill.position.set(5000,3000,4000);scene.add(fill);
+ const displayWidth=opposed?.bounds.width||g.width;
  const camera=new THREE.PerspectiveCamera(35,1,10,100000);camera.position.set(g.width*.75,3400,Math.max(4500,g.width*1.1));const controls=new OrbitControls(camera,renderer.domElement);controls.target.set(g.width/2,1000,-300);controls.enableDamping=true;controls.dampingFactor=.1;controls.maxPolarAngle=Math.PI*.49;controls.minDistance=350;controls.maxDistance=40000;controls.update();
  const ground=new THREE.Mesh(new THREE.PlaneGeometry(90000,90000),new THREE.MeshStandardMaterial({color:0xe3e9eb,roughness:.96}));ground.rotation.x=-Math.PI/2;ground.position.y=-3;ground.receiveShadow=true;scene.add(ground);
  const rootModel=new THREE.Group();scene.add(rootModel);
+ // Standalone cabinet is a display-only scene group; never part of electrical columns or bus routes.
  const group1=new THREE.Group(),group2=new THREE.Group();rootModel.add(group1,group2);
  if(opposed){group1.position.x=opposed.offset1;group2.rotation.y=Math.PI;group2.position.set(opposed.offset2+g.width,0,opposed.gap);}
  const groupFor=b=>opposed?(b.previewSection===2||b.x>=opposed.cut?group2:group1):rootModel;
@@ -225,7 +225,7 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
  let fitOnFirstFrame=true;
  function fitProject(){
   const u=camera.position.clone().sub(controls.target).normalize();
-  const h=((opposed?.bounds.height||g.height||2300)/2)+55,w=((opposed?.bounds.width||g.width)/2)+40,d=((opposed?.bounds.depth||g.depth)/2)+40;
+  const h=((opposed?.bounds.height||g.height||2300)/2)+55,w=(displayWidth/2)+40,d=((opposed?.bounds.depth||g.depth)/2)+40;
   const vertical=Math.tan(camera.fov*Math.PI/360),horizontal=vertical*camera.aspect;
   const right=new THREE.Vector3().crossVectors(camera.up,u).normalize(),top=new THREE.Vector3().crossVectors(u,right);
   let distance=0;
@@ -234,23 +234,23 @@ export function createScene(container,p,onSelect,mode='inside',showLabels=false,
    distance=Math.max(distance,corner.dot(u)+Math.max(Math.abs(corner.dot(right))/horizontal,Math.abs(corner.dot(top))/vertical)*1.13);
   }
   if(!Number.isFinite(distance)||distance<350)return;
-  controls.target.set(opposed?opposed.span/2:g.width/2,h-55,opposed?opposed.gap/2:-g.depth/2);
+  controls.target.set(displayWidth/2,h-55,opposed?opposed.gap/2:-g.depth/2);
   controls.maxDistance=Math.max(40000,distance*3);camera.far=Math.max(100000,distance*5);
   camera.position.copy(controls.target).addScaledVector(u,distance);camera.updateProjectionMatrix();controls.update();
  }
  const setView=type=>{
   camera.up.set(0,1,0);
   if(opposed){
-   const cx=opposed.span/2,cz=opposed.gap/2,extent=Math.max(opposed.span,opposed.bounds.depth,4000);
+   const cx=displayWidth/2,cz=opposed.gap/2,extent=Math.max(displayWidth,opposed.bounds.depth,4000);
    controls.target.set(cx,1100,cz);
    if(type==='top'){camera.up.set(0,0,-1);camera.position.set(cx,extent*1.7,cz);}
    else if(type==='front'){camera.position.set(cx,1450,cz);controls.target.set(cx,1200,-g.depth/2);}
    else camera.position.set(cx+extent*.95,extent*.95,cz+extent*.95);
   }else{
-   if(type==='top'){camera.up.set(0,0,-1);camera.position.set(g.width/2,Math.max(g.width*1.5,5000),-300);}
-   if(type==='front')camera.position.set(g.width/2,1100,Math.max(g.width*1.6,4500));
-   if(type==='iso')camera.position.set(g.width*.9,3300,Math.max(g.width,4200));
-   controls.target.set(g.width/2,1100,-300);
+   if(type==='top'){camera.up.set(0,0,-1);camera.position.set(displayWidth/2,Math.max(displayWidth*1.5,5000),-300);}
+   if(type==='front')camera.position.set(displayWidth/2,1100,Math.max(displayWidth*1.6,4500));
+   if(type==='iso')camera.position.set(displayWidth*.9,3300,Math.max(displayWidth,4200));
+   controls.target.set(displayWidth/2,1100,-300);
   }
   controls.update();if(!(opposed&&type==='front'))fitProject();
  };

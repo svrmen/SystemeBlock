@@ -5,6 +5,7 @@
 // https://systeme.ru/product/SM252MESC — S250, RTU, Ethernet and EtherCAT.
 // https://systeme.ru/download/albom-primenenii-systemeplc-sr-dlia-avr
 // The set of offered controller families/ports comes from the user's signal sheet.
+import {article,motorSelection} from './references.mjs';
 export const avrControllers={
  s250:{name:'SystemePLC S250',ports:['rtu','tcp']},
  sr1:{name:'SystemePLC SR1',ports:['rtu']},
@@ -15,6 +16,71 @@ export const avrControllers={
 const active=p=>p?.settings?.smartPanel===true&&p.settings.avr===true&&p.settings.scheme!=='one';
 export function protectAvrDevice(project,d){
  return active(project)&&['incoming','tie'].includes(d?.role);
+}
+// Local hardware is not a command channel. ACB MCH/XF/MX are supplied in
+// the selected circuit-breaker kit; a CCB MT has its own catalogue selection.
+// This projection is for labels only: never assign I/O or add BOM quantities here.
+export function avrDriveDisplay(project,d){
+ if(!protectAvrDevice(project,d)||d.kind!=='breaker'||!(/^(ACB|CCB)/.test(d.frame??'')))return null;
+ const blocked=(detail)=>({label:'Привод АВР: уточнить',title:'Привод АВР не подтверждён',detail,confirmed:false,localOnly:true,commandsEnabled:false,ref:null});
+ if(!d.motor)return blocked('Моторный привод не выбран.');
+ if(d.frame.startsWith('ACB')){
+  const kit=article(d);
+  if(!kit?.code||!kit.included?.includes('MCH'))return blocked('Не подтверждён комплект MCH/XF/MX для выбранного аппарата.');
+  return {label:'MCH/XF/MX · АВР',title:'Моторный привод и катушки АВР',detail:kit.included+'. MCH — взвод пружины, XF — включение, MX — отключение.',confirmed:true,localOnly:true,commandsEnabled:false,ref:kit.code,includedInBreaker:true};
+ }
+ const mt=motorSelection(d);
+ if(mt.blocked||!mt.ref||mt.ref==='Уточнить')return blocked(mt.reason||'Не подтверждён мотор-редуктор MT.');
+ return {label:'MT · АВР',title:'Мотор-редуктор АВР',detail:mt.name,confirmed:true,localOnly:true,commandsEnabled:false,ref:mt.ref,includedInBreaker:false};
+}
+// Read-only control caption for the input / bus-tie cards. This never contributes
+// a signal, channel, command, equipment row or wiring connection.
+export function inputControlDisplay(project,d,network=null){
+ if(!project?.settings?.smartPanel||!['incoming','tie'].includes(d?.role)||d?.kind!=='breaker'||!(/^(ACB|CCB)/.test(d.frame??'')))return null;
+ const base={commandsEnabled:false,readyForWiring:false,role:d.role};
+ if(protectAvrDevice(project,d)){
+  const profile=network?.avr,c=profile?.controller,drive=avrDriveDisplay(project,d);
+  const localReady=!!drive?.confirmed&&['existing','estimate'].includes(c?.status);
+  const plc=['s250','sr1','sr2','b159'].includes(c?.type);
+  const remoteAssigned=localReady&&!!profile?.remoteTargetId;
+  return {...base,mode:'avr-local',localOnly:true,localReady,showLocalBadge:localReady,controller:c?.label||null,
+   label:localReady?(plc?'ТУ: АВР / ПЛК':'ТУ: АВР'):'ТУ: АВР не настроено',
+   remoteLabel:remoteAssigned?'АСУ: запрос назначен':'АСУ: не настроено',
+   remoteAssigned,controllerProposed:c?.status==='estimate',
+   detail:[localReady?(c.status==='estimate'?'Местный АВР, проектный контроллер '+c.label+'.':'Местный АВР, выбран '+c.label+'.'):'Местный АВР: подтвердить привод, контроллер и схему.',
+    remoteAssigned?'АСУ передаёт только запрос разрешённого сценария; решение принимает местный АВР.':profile?.remoteTargetId?'Запрос привязан к контроллеру, но исполнительный путь аппарата не подтверждён.':profile?.requests?.[0]||'Внешний запрос к контроллеру не назначен.',
+    'Прямое внешнее ТУ на аппарат исключено. Проверить разрешение ДУ, обратные связи и блокировки. Команды не отправляются.'].join(' ')};
+ }
+ // In a non-ATS board describe only the already projected path; never enable a new mode.
+ const ls=(network?.links??[]).filter(l=>l.deviceId===d.id&&!l.readOnly);
+ const hasTu=l=>String(l.signals??'').split(',').some(v=>v.trim()==='ТУ');
+ const wire=ls.filter(l=>l.kind==='do'&&hasTu(l)&&!l.open&&l.ioCardId&&Number.isInteger(l.channelFrom));
+ const digital=ls.find(l=>['rtu','ulp'].includes(l.kind)&&hasTu(l)&&!l.open&&l.to);
+ const rtu=ls.find(l=>l.kind==='rtu'&&hasTu(l)&&!l.open&&l.gatewayId&&l.to);
+ if(wire.length){
+  const reserve=wire.some(l=>l.projectedOnly);
+  return {...base,mode:reserve?'do-reserve':'do-project',localOnly:false,showLocalBadge:false,
+   label:reserve?'ТУ: DO (резерв)':'ТУ: DO (проект)',
+   detail:reserve?'Каналы в резерве, исполнительный путь не подтверждён.':'Имеется проектное назначение дискретных каналов к существующему приводу/расцепителю; проверить согласование, разрешение ДУ и блокировки.'};
+ }
+ if(digital&&rtu){
+  const acb=d.frame.startsWith('ACB'),assigned=rtu.routeConfirmed===true&&!rtu.proposed;
+  return {...base,mode:assigned?'digital-assigned':'digital-project',localOnly:false,showLocalBadge:false,
+   label:acb?(assigned?'ТУ: Modbus RTU':'ТУ: RTU (проект)'):(assigned?'ТУ: IFM / RTU':'ТУ: IFM (проект)'),
+   detail:(assigned?'Маршрут обмена назначен в проекте. ':'Маршрут обмена предварительный. ')+
+    'Проверить исполнение интерфейса, исполнительные устройства, разрешение ДУ и блокировки. Передача реальных команд отключена.'};
+ }
+ return {...base,mode:'not-configured',localOnly:false,showLocalBadge:false,label:'ТУ: не настроено',
+  detail:'Подтверждённое назначение исполнительного пути отсутствует. Телеметрия не является разрешением на ТУ.'};
+}
+function tagInputControl(project,out){
+ for(const d of project.devices??[]){
+  const display=inputControlDisplay(project,d,out);
+  if(!display)continue;
+  const n=out.nodes.find(n=>n.kind==='device'&&n.deviceId===d.id);
+  if(n)n.inputControl=display;
+ }
+ return out;
 }
 const stringId=v=>typeof v==='string'?v.trim():'';
 function counts(values){
@@ -109,7 +175,7 @@ function protectedDevices(project,schedule,profile,panelIds){
   const descriptor=(d.role==='tie'?'Секционный':('Ввод'+(d.section?' · секция '+d.section:'')))+' · '+label;
   const unique=!!deviceId&&ids.get(deviceId)===1;
   profile.devices.push({deviceId:deviceId||null,label,role:d.role,section:d.section??null,frame:d.frame??null,acb,
-   panelId,signals,unique,trip:d.trip??null,rating:d.rating??null});
+   panelId,signals,unique,trip:d.trip??null,rating:d.rating??null,drive:avrDriveDisplay(project,d)});
   if(!unique)profile.warnings.push(descriptor+': укажите уникальный идентификатор аппарата.');
   if(!panelId)profile.warnings.push(descriptor+': аппарат без однозначно заданной панели.');
   if(signals)profile.measurements.push(descriptor+' · '+(d.frame||'')+' · '+signals+' по RTU'+
@@ -214,7 +280,7 @@ function placeholder(kind,tag,label,panelId,fields={}){
   ...fields};
 }
 export function applyAvrNetwork(project,schedule,out,switchSizes){
- if(!active(project)||out.avr?.enabled)return out;
+ if(!active(project)||out.avr?.enabled)return tagInputControl(project,out);
  const profile=out.avr=buildSmartAvrProfile(project,schedule),c=profile.controller;
  const candidates=(c.status==='existing'||c.proposed)?out.nodes.filter(n=>n.kind==='extra'&&n.extraId===c.id&&
    n.panelId===c.panelId&&n.interface===c.port):[];
@@ -267,5 +333,5 @@ export function applyAvrNetwork(project,schedule,out,switchSizes){
    crossPanel:!!(avr.panelId&&avr.panelId!==d.panelId)});
  }
  out.warnings.push(...profile.warnings);
- return out;
+ return tagInputControl(project,out);
 }

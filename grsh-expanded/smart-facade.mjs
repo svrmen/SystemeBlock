@@ -14,6 +14,7 @@ import {planSmartNetwork} from './smart-network.mjs';
 import {discreteIndex,assignmentText,routeDiscrete,localOutputs,localInputs,sliceRoutes,sliceName,motorCommandGroups} from './smart-discrete.mjs';
 import {drawMeter,meterTitle,meterNote} from './smart-pm-drawing.mjs';
 import {drawSmartNetwork} from './smart-network-drawing.mjs';
+import {avrDriveDisplay,inputControlDisplay} from './smart-avr.mjs';
 
 const fn={ТИ:'TI',ТС:'TS',ТУ:'TU'};
 const ports={ulp:'SMART_ULP',rtu:'SMART_RTU',di:'SMART_DI',do:'SMART_DO',tcp:'SMART_TCP',ethernet:'SMART_TCP',ethercat:'SMART_ECAT'};
@@ -114,6 +115,9 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
   const layer=ports[port],coords=points.filter(([x,y],i)=>!i||x!==points[i-1][0]||y!==points[i-1][1]);
   if(!layer||coords.length<2||(withNetwork&&['rtu','tcp','ethercat'].includes(port)))return;
   paths.push({panelId:ctx.c.id,id,port,layer,points:coords,qty,target,open,via,status,...meta});
+ }
+ // Emit the same final polyline in SVG and CAD, after all occupied lanes are known.
+ function drawPath({id,layer,points:coords,open,...meta}){
   const start=g.shapes.length;
   for(let i=1;i<coords.length;i++){
    const [x,y]=coords[i-1],[u,v]=coords[i];
@@ -122,6 +126,9 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
    else line(x,y,u,v,layer,id);
   }
   cadPath(g,start,coords,{pitch:meta.projectedOnly||open?12:0,openEnd:open});
+  // Verified non-crossing DI fans land on narrow real IO32 footprints.
+  // A 4 mm white overlay there would erase adjacent 1 mm terminal strokes.
+  if(meta.bundle?.paired&&g.shapes[start]?.cadPolyline)g.shapes[start].cadPolyline.halo=0;
   if(meta.linkId)for(let i=start;i<g.shapes.length;i++)g.shapes[i].signalId=meta.linkId;
  }
  function chips(x,y,width,keys,size,id){
@@ -246,7 +253,8 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
   if(outside.has(id)){
    const note='Условное размещение · место уточнить';
    addWarn(note);
-   txt(main+60,BOTTOM+96,c.width-120,note,18,'SMART_WARN',id);
+   // Keep the warning clear of the dry contact leads on the first KM row.
+   txt(main+60,BOTTOM+53,c.width-120,note,18,'SMART_WARN',id);
    mounting.unplaced.push({panelId:id,name:panel.name,reason:note,qty:1});
   }
   const mounted=withNetwork?mounting.items.filter(a=>a.panelId===c.id&&a.type==='gw'&&a.gatewayId):[];
@@ -400,6 +408,8 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
    const card=addCard(ctx,'device',d.id,box,rows,{deviceId:d.id,device:{...d},name:d.name||d.id,frame:d.frame,
     physical:true,modular:!!b.modular,rail:rail?.tag||null,mode:a.mode,reason:a.reason||'',status:r?.status??(rows.length?'discrete':'off')});
    card.contacts=contacts.filter(q=>q.deviceId===d.id);
+   card.avrDrive=avrDriveDisplay(p,d);
+   card.inputControl=smart.network?.nodes.find(n=>n.kind==='device'&&n.deviceId===d.id)?.inputControl??inputControlDisplay(p,d,smart.network);
    if(a.remote?.mode){
     card.controlMode=a.remote.mode;
     card.automated=!!a.remote.automated;
@@ -438,6 +448,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
    txt(box.x+.5,box.y+82,box.w-1,b.deviceId,7,'SMART_IFM_WEB',key);
    if(!withNetwork&&dev?.columnId&&dev.columnId!==id)txt(box.x+.5,box.y+106,box.w-1,dev.columnId,7,'SMART_WARN',key);
   }
+  const railNotes=[];
   for(const r of mounting.rails.filter(r=>r.panelId===id)){
    const box=bounds(r),key='auto-rail:'+id+':'+r.slot;
    if(!r.sharedIfm){dashedBox(box,'SMART_MOUNT',key);line(box.x+4,box.y+box.h/2,box.x+box.w-4,box.y+box.h/2,'SMART_MOUNT',key);}
@@ -455,7 +466,11 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
    const endDO=Math.max(0,...onRail.filter(a=>/^SM(21|31)/.test(a.code)).map(a=>bounds(a).x+a.w));
    const shift=withNetwork&&compactIO&&endDO?Math.min(railWidth*.55,Math.max(0,endDO+18-box.x-inset)):0;
    const titleW=railWidth-shift-(shift?Math.min(65,railWidth*.2):0);
-   txt(box.x+inset+shift,box.y+(shift?10:13),titleW,railText,Math.min(15,titleW/(railText.length*.55)),'SMART_MOUNT',key);
+   // A narrow DIN caption used to shrink below 2 mm on the drawing and
+   // occupy the only clear approach above the IFM jumpers.
+   if(withNetwork&&r.sharedIfm&&r.hasIO&&titleW<railText.length*6.6&&railNotes.length<2){
+    railNotes.push({key,railText});
+   }else txt(box.x+inset+shift,box.y+(shift?10:13),titleW,railText,Math.min(15,titleW/(railText.length*.55)),'SMART_MOUNT',key);
    for(const a of onRail){
     const b=bounds(a),aid=key+':'+a.uid;
     if(a.status==='space')dashedBox(b,'SMART_MOUNT',aid);else rect(b,'SMART_MOUNT_FILL',aid);
@@ -576,7 +591,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
    const bindingSpace=Math.min(ioW*.38,bindCount*10+8);
    const compact=withNetwork&&!km.length&&plan.ioSelection&&compactIO;
    const localCards=cards.filter(c=>c.panelId===id);
-   const fan=input&&compact?localInputs(list,{cards:localCards,main}):
+   const fan=input&&compact?localInputs(list,{cards:localCards,main,width:c.width}):
     !input&&withNetwork&&!km.length&&list.some(r=>r.edge?.linkIds||r.edge?.automated)&&localOutputs(list,{
     cards:localCards,main,width:c.width,existing:paths.filter(q=>q.panelId===id),
     obstacles:dryItems.concat(g.shapes.filter(q=>q.type==='text'&&q.x>=main&&q.x<=main+c.width).map(q=>{
@@ -642,6 +657,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
     continue;
    }
    const ks=signals(rows),kmLinked=rows.some(hasKm);
+   if(card.inputControl?.showLocalBadge&&!ks.includes('ТУ'))ks.push('ТУ');
    const wired=rows.filter(rr=>rr.port==='do'&&!hasKm(rr));
    const cmd=wired.length===2?'ВКЛ/ОТКЛ':wired.length?'MX ОТКЛ':'';
    const mod=rows.find(rr=>rr.port==='rtu');
@@ -676,23 +692,35 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
    const label=(fraction,value,size=font,layer='SMART_TEXT')=>txt(lx+4,ty+h*fraction,inner,value,size,layer,d.id);
    const legend=join([d.frame,d.rating!=null?d.rating+' А':''],' / ');
    const badgeSize=Math.min(big?22:13,h*.11,inner/Math.max(2.8,ks.length*2.7));
-   label(.115,d.name||d.id,big?27:compact?14:17,'SMART_HEAD');
-   label(.275,legend,big?20:compact?10.5:12);
-   if(ks.length)chips(lx+4,ty+h*.45,inner,ks,badgeSize,d.id);
-   else label(.45,'Нет сигналов',font*.86,'SMART_MUTED');
+   const localTu=!!card.avrDrive&&!!card.inputControl;
+   label(localTu ? .10:.115,d.name||d.id,big?27:compact?14:17,'SMART_HEAD');
+   label(localTu ? .235:.275,legend,big?20:compact?10.5:12);
+   if(ks.length)chips(lx+4,ty+h*(localTu ? .36:.45),inner,ks,badgeSize,d.id);
+   else label(localTu ? .36:.45,'Нет сигналов',font*.86,'SMART_MUTED');
    const motor=a.type==='ccb'&&mod?.signals?.includes('ТУ');
    const command=card.projectedOnly?'Резерв':cmd||(motor?'ТУ · Motor COM':'');
    const controls=join([command,kmLinked?'KM/K':'',card.do?card.do+' DO':''],withNetwork?' · ':' ');
    const body=mod?(a.type==='ccb'?(mod.via.includes('BSCM')?'BSCM + IFM':'IFM'):
     mod.via?.includes('RCU')?'RCU?':'SPA-SCM?'):a.remote?.di?'OF/SD':rows.filter(rr=>rr.port==='di').map(rr=>rr.name).join(' / ');
-   label(.62,join([body,card.di?card.di+' DI':'']),font*.91,mod?'SMART_RTU':card.di?'SMART_DI':'SMART_MUTED');
-   if(command||kmLinked||rail||conflict){
-    const extra=conflict?'Конфликт BSCM':join([rail&&!controls?rail.tag:'',controls]);
-    label(.766,extra,Math.min(font*.84,inner/Math.max(1,extra.length*.55)),(conflict||card.projectedOnly)?'SMART_WARN':controls?'SMART_DO':'SMART_IO');
+   label(localTu ? .49:.62,join([body,card.di?card.di+' DI':'']),font*.91,mod?'SMART_RTU':card.di?'SMART_DI':'SMART_MUTED');
+   const localDrive=card.avrDrive;
+   const extra=conflict?'Конфликт BSCM':join([rail&&!controls?rail.tag:'',controls]);
+   const inputControl=card.inputControl;
+   if(extra)label(localTu ? .585:localDrive ? .715:.766,extra,Math.min(font*.84,localTu?h*.075:Infinity,inner/Math.max(1,extra.length*.55)),(conflict||card.projectedOnly)?'SMART_WARN':controls?'SMART_DO':'SMART_IO');
+   if(localDrive){
+    // A compact hardware caption, not an external TU badge and not a DO path.
+    // The full reference and local-control distinction remain in the details panel.
+    const tag=localDrive.label;
+    label(localTu?(extra ? .675:.625):(extra ? .815:.766),tag,Math.min(font*.85,h*(inputControl?.localOnly? .075:.095),inner/Math.max(1,tag.length*.60)),localDrive.confirmed?'SMART_HEAD':'SMART_WARN');
+   }
+   if(inputControl){
+    const ctrl=inputControl.label;
+    label(localTu ? .765:.805,ctrl,Math.min(font*.90,h*.085,inner/Math.max(1,ctrl.length*.58)),inputControl.localReady||inputControl.mode==='digital-assigned'?'SMART_DO':'SMART_WARN');
+    if(big&&inputControl.remoteLabel)label(.86,inputControl.remoteLabel,Math.min(font*.82,h*.075),inputControl.remoteAssigned?'SMART_AVR':'SMART_MUTED');
    }
    const target=mod?(smart.network?.columnRouting&&pathOk(r)?connection(r).gatewayLabel+'/P'+connection(r).port:pathOk(r)?'RTU > '+status(ctx,r):status(ctx,r)):
     wired.length?'ТУ дискретное':card.di?'ТС дискретная':a.reason||'';
-   label(.907,target,font*.81,unresolved?'SMART_WARN':mod?'SMART_RTU':wired.length?'SMART_DO':'SMART_MUTED');
+   label(inputControl&&big&&inputControl.remoteLabel? .945:inputControl? .92:.907,target,inputControl?Math.min(font*.80,h*.075):font*.81,unresolved?'SMART_WARN':mod?'SMART_RTU':wired.length?'SMART_DO':'SMART_MUTED');
   }
   const hasMotorPlate=paintSmartMotors(g,p,c,main,TOP);
   if(!entries.length&&!sg.length&&!hasMotorPlate){
@@ -711,6 +739,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
   // The text between the banks occupies the centre only, outside the fan.
   const noteL=(!ctx.kmRows&&channels.di.length>5)||info.diBinding?.count?interfaces[0]+ioW+6:x+64;
   const noteR=(!ctx.kmRows&&channels.do.length>5)||info.doBinding?.count?interfaces[2]-6:right-64;
+  for(const [j,n] of railNotes.entries())txt(noteL,BOTTOM+76+j*15,noteR-noteL,n.railText,13,'SMART_MOUNT',n.key);
   txt(noteL,BOTTOM+23,noteR-noteL,issue||join(['Панель '+(panel.index+1),width+' × '+solids.height+' мм','RTU: '+plan.rtu]),17,issue?'SMART_WARN':'SMART_HEAD',id);
   // When every branch has a physical destination, the station and its
   // capacities are already present on the rail and in the detail inspector.
@@ -780,6 +809,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
   'Габариты в мм',Math.min(16,legendW/44),
   pending.length&&whole?'SMART_WARN':'SMART_MUTED');
  if(smart.network)drawSmartNetwork(g,smart.network,{top:74,topY:74,topHeight:128,bottom:END-6});
+ for(const p of paths)drawPath(p);
  if(outside.size){
   for(const c of cards)if(c.bbox?.y>BOTTOM&&['ifm','planned'].includes(c.kind))Object.assign(c,{physical:false,diagramOnly:true});
   mounting.rails=mounting.rails.filter(r=>r.y>=0);

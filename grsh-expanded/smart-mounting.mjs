@@ -155,7 +155,7 @@ export function planSmartMounting(project,geometry,schedule,{diagramOverflow=fal
   // contiguous, after IFM and (if present) GW0101; never on an AC gateway rail.
   // Reserve applies to the whole occupied span; the IO200 clearances are extra.
   function shareLowVoltageTail(devs){
-   const zones=sharedZones(geometry,startPhys,col,head.depth);
+   const zones=sharedZones(geometry,startPhys,col,head.depth).filter(z=>z.y>=0&&z.slot<=bottomSlot);
    for(const keepSpace of [true,false]){
     if(!keepSpace&&!devs.some(v=>v.status==='space'))break;
     const bank=keepSpace?devs:devs.filter(v=>v.status!=='space');
@@ -201,7 +201,9 @@ export function planSmartMounting(project,geometry,schedule,{diagramOverflow=fal
    let b=shared??candidates.find(b=>b.w>=sizing.need&&free(b)&&
     (!io200||b.h>=90+io200Clearance.top+io200Clearance.bottom));
    if(!b&&io200&&shareLowVoltageTail(devs))return;
-   if(!b&&diagramOverflow&&sizing.need<=w){
+   // A virtual IO island below the cabinet must not appear physically wired.
+   // Keep the planned station and its channels in the network/BOM instead.
+   if(!b&&diagramOverflow&&type!=='io'&&sizing.need<=w){
     let slot=44;
     while(geometry.communications.rows.some(r=>r.c.id===pl.id&&r.slot===slot)||rails.some(r=>r.panelId===pl.id&&r.slot===slot))slot+=7;
     b={slot,x,y:atY(slot),w,h:DIN_PLATE_HEIGHT,railW:w,sharedIfm:false};

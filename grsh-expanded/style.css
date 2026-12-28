@@ -91,7 +91,13 @@ svg .s-AVR_PLC { fill: #e8f4f1; stroke: #077e73; stroke-width: 1.5; }
 .feeder-presets summary { cursor: pointer; font-weight: 600; }
 .feeder-presets #quickFeederTrip { width: auto; min-width: 144px; }
 .rail { overflow-y: auto; }
-#navigation button[hidden], #inspector[hidden] { display: none; }
+#navigation button[hidden], #inspector[hidden], #surface[hidden], #thermoSurface[hidden], #thermoStatus[hidden] { display: none!important; }
+.thermo-surface{padding:0;overflow:hidden;background:#f4f8f6;min-height:0}
+#thermoFrame{border:0;display:block;width:100%;height:100%;position:absolute;inset:0;background:#f4f8f6}
+#thermoFrame.thermo-loading{visibility:hidden;pointer-events:none}
+#thermoStatus{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:#496274;font-size:15px}
+#thermoStatus:has(button){flex-direction:column;gap:12px;line-height:1.55}
+#thermoStatus button{color:white;background:#007d6c;border-color:#007d6c}
 .smart-toggle { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; color: #295263; font-size: 12px; cursor: pointer; }
 .smart-toggle input[type=checkbox] { width: 15px; height: 15px; margin: 0; accent-color: #078570; }
 .smart-content { padding: clamp(14px, 1.8vw, 26px); font-size: 13px; line-height: 1.5; color: #214456; }
@@ -409,3 +415,189 @@ form.smart-actions { align-items: end; }
 #boardError:not(:empty){padding:0 26px 22px;color:#b2373b;overflow-wrap:anywhere}
 @media(max-width:1400px){.book-header .file-actions{gap:5px}.book-header #saveStatus{max-width:92px;white-space:normal}.workspace>header.book-header{padding:10px 16px;gap:10px}}
 @media(max-width:1170px){.book-header .file-actions{width:100%}.book-header #saveStatus{margin-right:auto;max-width:none}}
+
+/* R11: compact planned thermomonitoring mark on the ordinary survey, no simulated wiring. */
+.survey-drawing rect.s-THERMO_QF_MARK{fill:none;stroke:#008d35;stroke-width:1.6}.survey-drawing text.s-THERMO_QF_MARK{fill:#008d35;stroke:none;font-weight:400}.survey-drawing polyline.s-THERMO_QF_MARK{fill:none;stroke:#008d35;stroke-width:1.15}.survey-drawing circle.s-THERMO_QF_MARK{fill:#008d35;stroke:none}
+
+/* Integrated thermal workspace: keep project/file actions, collapse redundant section chrome only here. */
+body.thermo-active .workspace>.heading{padding:5px 16px 3px;min-height:30px}
+body.thermo-active .workspace>.heading h1{font-size:18px;margin:0;line-height:1.2}
+body.thermo-active .workspace>.heading p{display:none}
+body.thermo-active .workspace>.heading #settingsButton{padding:5px 9px;font-size:11px}
+body.thermo-active .workspace>#toolbar{display:none}
+body.thermo-active .workspace>main{margin:0 12px;border-radius:8px;min-height:0}
+body.thermo-active .workspace>footer{padding:5px 12px;font-size:10px;flex-shrink:0}
+body.thermo-active .workspace>header.book-header{min-height:64px;padding:7px 14px;gap:8px}
+body.thermo-active .book-header .eyebrow{margin-bottom:2px}
+body.thermo-active .book-header button,body.thermo-active .book-header select,body.thermo-active .book-header #projectName{height:30px}
+
+/* 01 · commands, board settings and feeder settings stay in their own rows. */
+.workspace:has(> .scheme-toolbar)>header.book-header{flex-shrink:0}
+@media(max-width:760px){
+  .workspace:has(> .scheme-toolbar)>header.book-header{gap:7px;padding:8px 12px}
+  .workspace:has(> .scheme-toolbar)>.heading{flex-wrap:wrap;gap:6px;padding:10px 12px}
+  .workspace:has(> .scheme-toolbar)>.heading h1{font-size:19px}
+  .workspace:has(> .scheme-toolbar)>:is(main,.scheme-toolbar){margin-inline:12px}
+}
+.toolbar.scheme-toolbar{
+  display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch;
+  container:scheme-tools / inline-size;padding:10px 12px;gap:8px;
+}
+.scheme-toolbar .scheme-actions,.scheme-toolbar .quick-settings{
+  display:flex;align-items:center;gap:8px;flex-wrap:nowrap;min-width:0;
+  white-space:nowrap;font-size:12px;
+}
+.scheme-toolbar .quick-settings{padding:8px 0 0}
+.scheme-toolbar .quick-settings label{color:#496372;font-size:11.5px}
+.scheme-toolbar :is(button,select){height:32px;padding:5px 9px}
+.scheme-toolbar .scheme-actions button{flex:none}
+.scheme-toolbar .scheme-actions [data-act^="zoom"]{width:32px;padding-inline:0;font-size:15px}
+.scheme-toolbar #schemeType{min-width:152px;max-width:330px;font-weight:600;text-overflow:ellipsis}
+.scheme-toolbar .smart-toggle{gap:5px}
+.scheme-toolbar .drawing-controls-hint{flex:none;line-height:1.35;padding-left:9px;border-left:1px solid #dce4e9}
+.scheme-toolbar .quick-settings .bus-position{flex-basis:auto}
+.scheme-toolbar .quick-settings input[type="checkbox"]{width:15px;height:15px;margin:0;accent-color:#078570}
+.scheme-toolbar .quick-settings select{font-size:12px;padding:4px 5px}
+.scheme-toolbar .quick-settings #quickDepth{width:156px}
+.scheme-toolbar .quick-settings #quickService{width:139px}
+.scheme-toolbar .quick-settings #quickBusPosition{width:153px}
+.scheme-toolbar .feeder-presets{column-gap:13px;white-space:normal}
+.scheme-toolbar .feeder-presets label{white-space:nowrap}
+.scheme-toolbar .feeder-presets #quickFeederTrip{min-width:145px}
+.scheme-toolbar .feeder-presets #applyFeeders{white-space:nowrap}
+.scheme-toolbar .scheme-feedback{
+  display:flex;flex:1;align-items:center;flex-wrap:wrap;gap:3px 15px;
+  min-width:0;font-size:11px;line-height:1.3;
+}
+.scheme-toolbar .scheme-feedback span:first-child{color:#415e6e}
+.scheme-toolbar .scheme-feedback details[open]{flex-basis:100%}
+@container scheme-tools (max-width:1560px){
+  .scheme-toolbar .quick-settings:not(.feeder-presets){align-items:flex-end}
+  .scheme-toolbar .quick-settings:not(.feeder-presets) label:has(select){
+    display:grid;grid-template-columns:minmax(0,1fr);gap:4px;flex:1 1 98px;
+  }
+  .scheme-toolbar .quick-settings:not(.feeder-presets) label:has(#quickCurrent){flex-basis:130px}
+  .scheme-toolbar .quick-settings:not(.feeder-presets) label:has(#quickOutgoing){flex-basis:115px}
+  .scheme-toolbar .quick-settings:not(.feeder-presets) label:has(#quickDepth){flex-basis:156px}
+  .scheme-toolbar .quick-settings:not(.feeder-presets) label:has(#quickService){flex-basis:140px}
+  .scheme-toolbar .quick-settings:not(.feeder-presets) label.bus-position{flex-basis:154px}
+  .scheme-toolbar .quick-settings:not(.feeder-presets) select[id]{min-width:0;width:100%}
+  .scheme-toolbar .quick-settings label:has(#quickAvr){height:32px}
+}
+@container scheme-tools (max-width:1200px){
+  .scheme-toolbar .scheme-actions,.scheme-toolbar .feeder-presets{gap:6px}
+  .scheme-toolbar .scheme-actions :is(select,button),.scheme-toolbar #applyFeeders{padding-inline:6px}
+  .scheme-toolbar .scheme-actions [data-act^="zoom"]{width:28px;padding-inline:0}
+  .scheme-toolbar .smart-toggle{gap:4px}
+  .scheme-toolbar .quick-settings label{font-size:11px}
+  .scheme-toolbar .feeder-presets label:has(select){display:grid;gap:4px}
+  .scheme-toolbar .feeder-presets :is(#applyFeeders,label:has(#avrUps)){align-self:flex-end;height:32px}
+  .scheme-toolbar .scheme-actions .spacer{display:none}
+  .scheme-toolbar #schemeType{flex:1 1 auto;min-width:135px}
+  .scheme-toolbar .drawing-controls-hint{padding-left:6px}
+}
+@container scheme-tools (max-width:1060px){
+  .scheme-toolbar .scheme-actions,.scheme-toolbar .quick-settings{gap:5px}
+  .scheme-toolbar .scheme-actions,.scheme-toolbar .smart-toggle,.scheme-toolbar #applyFeeders{font-size:11.5px}
+  .scheme-toolbar .scheme-actions :is(select,button){padding-inline:5px}
+  .scheme-toolbar .scheme-actions [data-act^="zoom"]{padding-inline:0}
+  .scheme-toolbar .drawing-controls-hint{font-size:10px}
+  .scheme-toolbar .quick-settings select{font-size:11.5px}
+}
+@container scheme-tools (max-width:945px){
+  .scheme-toolbar .scheme-actions,.scheme-toolbar .quick-settings{flex-wrap:wrap;gap:6px 9px}
+  .scheme-toolbar .scheme-actions #schemeType{max-width:100%}
+  .scheme-toolbar .scheme-feedback{flex-basis:235px}
+}
+@container scheme-tools (max-width:650px){
+  .scheme-toolbar .scheme-actions #schemeType{flex-basis:100%}
+  .scheme-toolbar .scheme-feedback{flex-basis:100%}
+}
+
+/* R13 · keep the controls available, give the engineering drawing the space. */
+.workspace { --work-gutter:clamp(8px,1vw,18px); min-width:0; }
+.workspace > header.book-header { min-height:54px; padding:6px var(--work-gutter); gap:8px 12px; }
+.book-header .eyebrow { margin-bottom:2px; line-height:11px; }
+.book-header button,.book-header select,.book-header #projectName { height:30px; }
+.workspace > .heading { padding:7px var(--work-gutter); gap:8px; flex:none; }
+.workspace > .heading h1 { margin:0; font-size:clamp(17px,1.35vw,22px); line-height:1.2; }
+.workspace > .heading p { line-height:1.3; margin-top:2px; }
+.workspace .view-actions { display:flex; flex:none; gap:5px; align-items:center; }
+.workspace .view-actions button { padding:5px 9px; min-height:30px; }
+#expandDrawing[aria-pressed=true] { border-color:#87baae; color:#006450; background:#e9f6f1; }
+.workspace > .toolbar,.workspace > main { margin-inline:var(--work-gutter); }
+.workspace > main { min-height:0; }
+.workspace > footer { flex:none; padding:5px var(--work-gutter); }
+.workspace > .toolbar:not(:empty) { padding:6px 8px; gap:5px 7px; }
+.workspace > .toolbar .quick-settings { padding-top:4px; }
+.workspace > .toolbar:not(.scheme-toolbar) > :is(button,select),.workspace > .toolbar .quick-settings select { min-height:28px; padding-block:4px; }
+.workspace > .toolbar.scheme-toolbar { gap:4px; }
+.workspace > .scheme-toolbar :is(button,select) { height:29px; }
+.workspace > .scheme-toolbar :is(label:has(#quickAvr),#applyFeeders,label:has(#avrUps)) { height:29px; }
+.workspace > .scheme-toolbar .scheme-actions { row-gap:4px; }
+.workspace > .scheme-toolbar .quick-settings label:has(select) { row-gap:2px; }
+.workspace > main > #surface > .zoom-drawing { margin:8px; }
+.workspace > main > .inspector { padding:12px; }
+@media(min-width:1171px) {
+  .rail { width:188px; padding:18px 10px; }
+  .workspace { margin-left:188px; }
+  .rail-caption { margin:26px 8px 12px; }
+  .rail nav { gap:4px; }
+  .rail nav button { padding:11px 8px; }
+  .workspace > main > .inspector { width:clamp(210px,15vw,244px); min-width:210px; }
+}
+@media(min-width:980px) and (max-width:1170px) {
+  .book-header .file-actions { width:auto; }
+  .book-header #saveStatus { display:none; }
+}
+@media(max-height:850px) {
+  .workspace > .heading p { display:none; }
+}
+@media(max-width:900px) {
+  .workspace > .toolbar:not(:empty) { max-height:30vh; overflow:auto; flex:none; }
+}
+@media(max-width:620px) {
+  .rail { width:47px; padding:10px 4px; }
+  .rail .brand-mark { width:32px; height:32px; font-size:18px; margin:auto; }
+  .rail nav { margin-top:16px; }
+  .rail nav button { padding:12px 4px; text-align:center; }
+  .rail nav button b { margin:0; }
+  .workspace { margin-left:47px; }
+  .workspace > header.book-header { gap:4px; padding:4px 6px; min-height:0; }
+  .book-header .board-switch { flex-basis:100%; max-width:none; }
+  .book-header .file-actions { justify-content:flex-start; gap:4px; }
+  .workspace > .heading,.workspace:has(>.scheme-toolbar) > .heading { flex-wrap:wrap; padding:5px 6px; }
+  .workspace > .heading p { display:none; }
+  .workspace > .heading .view-actions { flex-wrap:wrap; }
+  .workspace > footer { flex-wrap:wrap; }
+}
+/* A local reading view, not browser fullscreen. Returning preserves the exact drawing and editing state. */
+body.drawing-focus > .rail,
+body.drawing-focus .workspace > :is(header.book-header,#toolbar,footer),
+body.drawing-focus .workspace > main > .inspector,
+body.drawing-focus .heading :is(p,#settingsButton) { display:none; }
+body.drawing-focus .workspace { height:100dvh; margin:0; }
+body.drawing-focus .workspace > .heading { flex-wrap:nowrap; padding:4px 10px; min-height:38px; }
+body.drawing-focus .workspace > .heading h1 { font-size:16px; }
+body.drawing-focus .workspace > main { min-height:0; margin:0!important; border-radius:0; }
+
+/* R14 · 01/02/03/05: essential controls only in the working field. */
+.scheme-toolbar .scheme-source{display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap}
+.scheme-toolbar .scheme-source #schemeType{flex:0 1 232px;min-width:138px;max-width:250px}
+.scheme-toolbar .scheme-source .smart-toggle{flex:none;padding:0 2px;white-space:nowrap;display:flex;align-items:center}
+.scheme-toolbar .scheme-source .smart-toggle input{width:15px;height:15px;flex:none;margin:0}
+.scheme-toolbar .quick-settings:not(.feeder-presets){padding-top:4px}
+.workspace>.thermal-toolbar:empty{display:none}
+.workspace:has(>.thermal-toolbar:empty)>main{border-radius:8px}
+.layout-toolbar [data-act="layoutColumns"].active{border-color:#b9dfd4;background:#e8f6f1;color:#007967}
+@container scheme-tools (max-width:1000px){
+  .scheme-toolbar .scheme-source{gap:4px 7px}
+  .scheme-toolbar .scheme-source #schemeType{min-width:130px;max-width:206px}
+}
+@container scheme-tools (max-width:760px){
+  .scheme-toolbar .scheme-source{flex:1 1 100%;min-width:0}
+  .scheme-toolbar .scheme-source #schemeType{max-width:100%;flex:1 1 200px}
+}
+@container scheme-tools (max-width:520px){
+  .scheme-toolbar .scheme-source #schemeType{flex-basis:100%}
+}

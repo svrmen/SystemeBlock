@@ -8,6 +8,9 @@ import {drawing} from './drawing.mjs';
 import {classifyBom} from './order-status.mjs';
 import {ARTICLE_INDEX} from './article-index.mjs';
 import {modularCatalog} from './modular.mjs';
+import {buildThermalGeometry} from './thermomonitoring/geometry-adapter.mjs';
+import {readThermoState,thermoCalculationOptions} from './thermomonitoring/board-state.mjs';
+import {calculate as calculateThermo} from './thermomonitoring/solver.mjs';
 
 export const specificationCategories=Object.freeze({
  equipment:'Оборудование',smart:'Умный щит',construct:'Конструктив · SystemeBlock',
@@ -203,6 +206,25 @@ export function specificationRows(project){
   const position='П.'+(spec.issues.length+1),ct=makeRow({name,qty,unit:'шт',category:'smart',positions:locations.join(', '),orderConfirmed:false,designation:a.family+(a.window?'-'+a.window:'')},position,'issues');
   ct.candidateRef=a.ref;ct.manufacturer='DEKraft';ct.status='engineering';ct.measurementCt=true;
   spec.issues.push(ct);
+ }
+ // Thermomonitoring belongs to the project budget, not the approved order.
+ // Derive from the live board, not a stored BOM or the R8 demo fixture.
+ const thermalState=readThermoState(p);
+ if(thermalState.enabled){
+  const geometry=buildThermalGeometry(p), state=readThermoState(p,geometry);
+  const result=calculateThermo(geometry,state.selectedIds,thermoCalculationOptions(state));
+  for(const item of result.bom){
+   if(!ownSku(item.ref)||!positive(item.qty))continue;
+   const name=('Термомониторинг - '+item.name).replace(/[·–—]/g,'-').replace(/×/g,'x');
+   const row=makeRow({name,ref:item.ref,qty:item.qty,unit:item.unit||'шт',category:'smart',orderConfirmed:false},'П.'+(spec.issues.length+1),'issues',item.note);
+   // Keep budget catalogue reference in its own column, not duplicated in the name.
+   row.name=name;row.cells[1]=name;row.cells[3]=row.candidateRef;
+   row.thermomonitoring=true;
+   if(item.kind==='cabinet'){row.thermalCabinet=true;row.cabinetId=item.cabinetId;}
+   spec.issues.push(row);
+  }
+  if(result.cabinetPlan?.enabled&&result.cabinetPlan.status==='unresolved')spec.issues.push(makeRow({name:'Шкаф термомониторинга - проектная разбивка',qty:1,unit:'компл.',category:'smart'},'П.'+(spec.issues.length+1),'issues',result.cabinetPlan.warnings[0]));
+  if(result.summary.unresolved)spec.issues.push(makeRow({name:'Точки термомониторинга без подбора',qty:result.summary.unresolved,unit:'шт',category:'smart'},'П.'+(spec.issues.length+1),'issues','Не включены в количество датчиков'));
  }
  const assembly=constructionAssembly(p);
  if(assembly)spec.materials.push(assembly);

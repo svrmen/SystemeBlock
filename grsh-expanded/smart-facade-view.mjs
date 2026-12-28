@@ -4,6 +4,7 @@ import {links} from './smart-panel.mjs';
 import {discreteIndex,assignmentText} from './smart-discrete.mjs';
 import {drawingViewport} from './drawing-viewport.mjs';
 import {smartStructureDrawing} from './smart-structure.mjs';
+import {avrDriveDisplay,inputControlDisplay} from './smart-avr.mjs';
 
 const channels=[
  ['measure','ТИ','#2364bd','Измерения'],
@@ -144,7 +145,7 @@ export function shapesSVG(g,selected,index){
    const d='M'+points+(path.closed?'Z':'');
    const dash=path.pitch?' stroke-dasharray="'+path.pitch*.6+' '+path.pitch*.4+'"':'';
    const hit=entry?' data-sf-wire="'+esc(key)+'" cursor="pointer"':'';
-   const gap=path.role==='route'?'<path d="'+d+'" stroke="white" stroke-width="4" pointer-events="none"/>':'';
+   const gap=path.role==='route'&&path.halo!==0?'<path d="'+d+'" stroke="white" stroke-width="4" pointer-events="none"/>':'';
    return '<g '+base.replace('sf-line','sf-path')+hit+' fill="none" stroke-linejoin="round">'+
     (entry?'<title>'+esc(entry.contact)+'</title>':'')+gap+'<path d="'+d+'" stroke="var(--stroke)"'+dash+
     ' stroke-linecap="round" stroke-width="var(--wire-width,var(--sf-trace-width,1.3px))" vector-effect="non-scaling-stroke"/>'+
@@ -184,7 +185,8 @@ function details(p,m,id,scope,scene){
  const graph=scene?.smart?.network;
  const endpoint=id&&graph?.nodes.find(n=>n.id===id||n.cardId===id||n.headerCardId===id);
  const live=scene?.smart?.network?.byDevice?.[a?.d.id];const liveText=live?.gatewayLabel?[live.gatewayLabel,live.gatewayRef,live.status==='estimate'?'проектный':'выбран в проекте',live.crossPanel?'межпанельная линия':'',[1,2].includes(live.port)?'P'+live.port+'':'Порт не задан'].filter(Boolean).join(' · '):'';
- const sig=map;const keys=[...new Set(badge)];
+ const inputControl=card?.inputControl??(a?inputControlDisplay(p,a.d,graph):null);
+ const sig=map;const keys=[...new Set(inputControl?.showLocalBadge?[...badge,'ТУ']:badge)];
  const chip=k=>`<span class="sf-chip sf-chip-${({ТИ:sig.TI,ТС:sig.TS,ТУ:sig.TU})[k]}">${k}</span>`;
  const io=cap?.ioSelection;
  const load=k=>{
@@ -238,11 +240,14 @@ function details(p,m,id,scope,scene){
  };
  const meter=(scene?.smart?.cards??[]).find(c=>c.kind==='pm'&&c.sourceDeviceId===a?.d.id);
  const remote=a?.remote;
+ const drive=card?.avrDrive??(a?avrDriveDisplay(p,a.d):null);
+ const localAvr=drive?'<div class="sf-signal"><b>'+E(drive.title)+'</b><small>'+E([drive.ref,drive.detail].filter(Boolean).join(' · '))+'</small><small>Управление от местного АВР. Не прямая команда от АСУ.</small></div>':'';
  const control=remote?.projectedOnly?'<p class="sf-route"><b>ТУ · только резерв</b><br>'+E(remote.reasons.join(' '))+'</p>':
   remote?.automated?'<div class="sf-signal"><b>Автоматическое ТУ · 2 DO</b><small>'+E([remote.motor?.ref,'ВКЛ и ОТКЛ через реле',''].filter(Boolean).join(' · '))+'</small></div>':'';
  const fm=graph?.nodes.find(n=>n.kind==='ifm'&&n.deviceId===a?.d.id);
  const target=fm?jump(scene.smart.edges?fm.id:fm.cardId,fm.label+' · '+(route?.ifmPanelName??fm.panelId)):'';
- const entries=(meter?jump(meter.id,'Измерения · '+meter.name):'')+control+target+(a?.rows.map(r=>`<div class="sf-signal"><b>${E(r.contactKey?r.name:r.signals||r.name)} <span>${E(links[r.port]??r.port)}</span></b><small>${E(r.via||r.name)}${r.ifmPanelName?' · '+E(r.ifmPanelName):''}</small>${address(r)}</div>`).join('')??'');
+ const inputTu=inputControl?'<div class="sf-signal"><b>'+E(inputControl.label)+'</b><small>'+E(inputControl.remoteLabel||'')+'</small><small>'+E(inputControl.detail)+'</small></div>':'';
+ const entries=(meter?jump(meter.id,'Измерения · '+meter.name):'')+localAvr+inputTu+control+target+(a?.rows.map(r=>`<div class="sf-signal"><b>${E(r.contactKey?r.name:r.signals||r.name)} <span>${E(links[r.port]??r.port)}</span></b><small>${E(r.via||r.name)}${r.ifmPanelName?' · '+E(r.ifmPanelName):''}</small>${address(r)}</div>`).join('')??'');
  return `<div class="sf-detail-top"><span class="sf-kicker">В КОМПОНОВКЕ</span><h3>${E(position(panel))}</h3>${counts}</div>
  <div class="sf-detail-device">${a?`<div class="sf-apparatus"><div><span>АППАРАТ</span><strong>${E(a.d.name)}</strong><small>${E([a.d.frame,a.d.rating?a.d.rating+' А':'',a.d.trip].filter(Boolean).join(' · '))}</small></div><div class="sf-badges">${keys.map(chip).join('')}</div></div>${entries||'<p class="sf-note">У этого аппарата сигналы пока не заданы.</p>'}${route?`<p class="sf-route">${E(liveText||sourceName[route.status]||route.status)}${!liveText&&route.gatewayRef?' · '+E(route.gatewayRef):''}</p>`:''}<button type="button" class="sf-edit" data-sf-edit="${E(a.d.id)}">Настроить аппарат</button>`:'<p class="sf-note">В панели нет силовых аппаратов. Состав станции и отдельные КМ показаны на фасаде.</p>'}</div>`;
 }

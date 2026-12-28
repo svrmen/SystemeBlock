@@ -1,11 +1,19 @@
 // Mouse navigation shared by scheme, layout, survey and smart views.
 // The latter have a scrollable virtual border so the pointer stays anchored
 // even when the paper is smaller than the screen on one or both axes.
-export function drawingViewport(surface, geometry, camera, signal, overview=false, {onScale, inset=32}={}) {
+export function drawingViewport(surface, geometry, camera, signal, overview=false, {onScale, inset=32, reading}={}) {
  const drawing=surface.querySelector('.zoom-drawing');
  const floating=surface.classList.contains('sf-canvas');
  const fitWidth=()=>Math.max(1,surface.clientWidth-inset)/geometry.width;
- const fitScale=()=>Math.min(1,fitWidth(),Math.max(1,surface.clientHeight-inset)/geometry.height);
+ const fitHeight=()=>Math.max(1,surface.clientHeight-inset)/geometry.height;
+ const fitScale=()=>Math.min(reading?1.5:1,fitWidth(),fitHeight());
+ // Wide boards can shrink legends to a few pixels. Start at the left of the
+ // row, using the available height. Full sheet remains a separate explicit fit.
+ function readingScale(){
+  if(reading==='survey')return Math.max(1,Math.min(1.15,fitWidth()));
+  // A dense sheet must not make QF designations unreadable. Full fit remains explicit.
+  return Math.max(fitScale(),reading==='layout'?.26:1.04,Math.min(reading==='layout'?.32:1.12,fitHeight()));
+ }
  const paint=()=>{drawing.style.width=(geometry.width*camera.scale)+'px';onScale?.(camera.scale);};
  const room=()=>{
   if(floating)drawing.style.margin=Math.max(40,surface.clientHeight-46)+'px '+Math.max(40,surface.clientWidth-46)+'px';
@@ -35,10 +43,23 @@ export function drawingViewport(surface, geometry, camera, signal, overview=fals
    surface.scrollTo(surface.scrollLeft+paper.left+camera.cx*camera.scale-canvas.left-surface.clientWidth/2,
     surface.scrollTop+paper.top+camera.cy*camera.scale-canvas.top-surface.clientHeight/2);
   }else{
-   paint();surface.scrollTo(camera.x||0,camera.y||0);
+   if(reading&&camera.mode==='read')camera.scale=readingScale();
+   else if(reading&&camera.mode==='fit')camera.scale=fitScale();
+   else if(reading&&camera.mode==='wide')camera.scale=Math.min(3.5,fitWidth());
+   paint();
+   // On a wide board the first feeder bank may be well below the title.
+   // Set only the initial origin. Panning, explicit fit and saved views keep priority.
+   if(reading==='scheme'&&camera.mode==='read'&&camera.y==null){
+    const width=surface.clientWidth/camera.scale;
+    const labels=(geometry.shapes||[]).filter(s=>s.type==='text'&&s.layer==='NAME'&&s.id&&s.x>=0&&s.x<width);
+    const first=labels.reduce((best,s)=>!best||s.x<best.x?s:best,null);
+    if(first)camera.y=Math.max(0,Math.min(geometry.height*camera.scale+inset-surface.clientHeight,first.y*camera.scale-.42*surface.clientHeight));
+   }
+   surface.scrollTo(camera.x||0,camera.y||0);
   }
   remember();
  }
+ if(reading&&camera.scale==null)camera.mode='read';
  camera.scale??=overview?fitScale():Math.max(.88,Math.min(1,fitWidth()));
  restore();
 
@@ -47,7 +68,7 @@ export function drawingViewport(surface, geometry, camera, signal, overview=fals
   const ratio=scale/camera.scale;
   const x=(clientX-rect.left)*ratio,y=(clientY-rect.top)*ratio;
   camera.scale=scale;
-  if(floating)camera.mode='manual';
+  if(floating||reading)camera.mode='manual';
   paint();
   const resized=drawing.getBoundingClientRect();
   surface.scrollTo(surface.scrollLeft+resized.left+x-clientX,surface.scrollTop+resized.top+y-clientY);
@@ -58,17 +79,26 @@ export function drawingViewport(surface, geometry, camera, signal, overview=fals
  }
  function fit(wide=false){
   if(floating){camera.mode=wide?'wide':'fit';restore();return;}
+  if(reading)camera.mode=wide?'wide':'fit';
   camera.scale=wide?Math.min(3.5,fitWidth()):fitScale();paint();surface.scrollTo(0,0);remember();
  }
- if(floating&&typeof ResizeObserver!=='undefined'){
+ if((floating||reading)&&typeof ResizeObserver!=='undefined'){
+  // Width can change a scrollbar and thus the observed height. Paint after
+  // observer delivery, not inside it; that would create a ResizeObserver loop.
+  let resizeFrame=0;
   const observer=new ResizeObserver(()=>{
-   if(!surface.isConnected||signal.aborted){observer.disconnect();return;}
-   if(size[0]===surface.clientWidth&&size[1]===surface.clientHeight)return;
-   size=[surface.clientWidth,surface.clientHeight];
-   if(size[0]&&size[1])restore();
+   if(resizeFrame||signal.aborted)return;
+   resizeFrame=requestAnimationFrame(()=>{
+    resizeFrame=0;
+    if(!surface.isConnected||signal.aborted)return;
+    const next=[surface.clientWidth,surface.clientHeight];
+    if(size[0]===next[0]&&size[1]===next[1])return;
+    size=next;
+    if(size[0]&&size[1])restore();
+   });
   });
   observer.observe(surface);
-  signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
+  signal.addEventListener('abort',()=>{observer.disconnect();cancelAnimationFrame(resizeFrame);},{once:true});
  }
  surface.addEventListener('scroll',remember,{passive:true,signal});
  surface.addEventListener('wheel',event=>{

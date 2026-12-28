@@ -115,11 +115,11 @@ export function bindWorkspace({get,activate,create,prepare,persist,toast,downloa
   open('Выгрузка проекта',`
    <label>Состав<select id="exportScope"></select></label>
    <label>Формат<select id="exportKind">
-    <option value="full">Комплект ZIP · JSON, спецификации и DWG</option>
+    <option value="dwg">Единый чертёж щита · DWG</option>
+    <option value="full">Комплект ZIP · DWG, JSON и дополнительные документы</option>
     <option value="json">Файл НКУ · JSON</option>
     <option value="csv">Спецификация · CSV</option>
     <option value="matrix">Количество по щитам · CSV</option>
-    <option value="dwg">Чертёж · DWG</option>
    </select></label>
    <small id="exportInfo"></small>
    <div class="board-buttons"><button id="stopExport" type="button" hidden>Остановить после щита</button>
@@ -131,8 +131,8 @@ export function bindWorkspace({get,activate,create,prepare,persist,toast,downloa
    const all=scope.value==='all';
    kind.querySelector('[value=matrix]').disabled=!all;
    if(!all&&kind.value==='matrix')kind.value='csv';
-   info.textContent=all? 'В комплекте каждый щит получает свою папку. DWG выгружаются в ZIP по одному чертежу на щит. Сводная спецификация суммирует позиции по артикулам.':
-    'Файл НКУ можно открыть отдельно или добавить в другой проект. Для DWG требуется запущенный обработчик AutoCAD.';
+   info.textContent=all? 'Для нескольких щитов создаётся ZIP с одним DWG на каждый щит. Полный комплект дополнительно включает документы и сводную спецификацию.':
+    'Один DWG содержит все листы щита, выбранный термомониторинг и спецификацию в конце. ZIP — отдельная опция с дополнительными файлами. Для DWG нужен локальный AutoCAD.';
   };
   scope.onchange=update;
   update();

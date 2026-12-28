@@ -11,6 +11,9 @@ import {resolveModularContacts} from './smart-modular.mjs';
 import {isModular,modularReference} from './modular.mjs';
 import {avrControllerName,breakerLabels,conductorMarks,drawMotorPowerBranch,drawing,sourceLead,symbol,tieHalfLength,transformerSymbol} from './drawing.mjs';
 import {inputEntryName} from './power-source.mjs';
+import {buildThermalGeometry} from './thermomonitoring/geometry-adapter.mjs';
+import {readThermoState,thermoCalculationOptions} from './thermomonitoring/board-state.mjs';
+import {calculate as calculateThermo} from './thermomonitoring/solver.mjs';
 
 export const surveyFields = [
  ['voltage', 'Номинальное рабочее напряжение, В', 'number'],
@@ -307,6 +310,26 @@ function accessoryText(p,d){
   remote?.blocked&&'проверить ТУ'].filter(Boolean).join(', ');
 }
 
+// A single planned thermal mark belongs to the actual selected circuit breaker,
+// not to every device in its column. Only points with a real selected sensor
+// contribute; unresolved candidates, bus joints and ambient locations do not.
+export function surveyThermoDeviceIds(p){
+ const initial=readThermoState(p);if(!initial.enabled||!initial.selectedIds.length||!p.columns?.length)return new Set();
+ try{const geometry=buildThermalGeometry(p),state=readThermoState(p,geometry);if(!state.enabled||!state.selectedIds.length)return new Set();
+  const result=calculateThermo(geometry,state.selectedIds,thermoCalculationOptions(state));
+  const supported=new Set(p.devices.filter(d=>/^(?:ACB|CCB)/.test(d.frame||'')&&!isModular(d)).map(d=>String(d.id)));
+  return new Set(result.points.filter(v=>v.sensorRef&&v.status!=='unresolved'&&['before','after','cable'].includes(v.category)&&supported.has(String(v.deviceId))).map(v=>String(v.deviceId)));
+ }catch{return new Set();}
+}
+function thermalMark(g,d,x,y){
+ // Same t-degree wireless icon as the owner's thermomonitoring sheet.
+ // These are glyph strokes only: no extra electrical connection or bus.
+ const w=17,h=14,layer='THERMO_QF_MARK',top=y-h/2,ox=x-w*.07,oy=top-1.2;
+ g.rect(x-w/2,top,w,h,layer,d.id);g.shapes.at(-1).role='thermal-sensor-frame';
+ g.text(x,y,'t°',10,layer,d.id,true);g.shapes.at(-1).role='thermal-sensor-label';
+ g.circle(ox,oy,.6,layer,d.id);g.shapes.at(-1).role='thermal-rf-origin';
+ for(const r of [2.3,4.6,6.9]){const points=[];for(let i=0;i<=12;i++){const t=-Math.PI/2+i*Math.PI/24;points.push([ox+r*Math.cos(t),oy+r*Math.sin(t)]);}g.shapes.push({type:'polyline',points,layer,id:d.id,role:'thermal-rf-arc'});}
+}
 function drawDeviceBranch(g,p,d,x,from,to,incoming,width){
  const length=to-from,positions=d.upstream?[from+length*.29,from+length*.70]:[from+length*.50];
  const scale=d.upstream?Math.min(.48,length*.16/45):Math.min(.84,length*.36/45);
@@ -328,10 +351,11 @@ function drawDeviceBranch(g,p,d,x,from,to,incoming,width){
  if(incoming||accessories.length*9*.66<=width/.8){
   fittedText(g,accessories,labelX,y+32,width,9,'MUTED',d.id);
  }else wrappedText(g,accessories,labelX,y+23,width,30,9,'MUTED',d.id);
+ return {x,y:positions[q]};
 }
 
-export function surveyScheme(p, {emptyCell='',extraParameters=[],cadContentHeight=Infinity}={}) {
- const slots=surveyOrder(p);
+export function surveyScheme(p, {emptyCell='',extraParameters=[],cadContentHeight=Infinity,includeThermoMarks=true}={}) {
+ const slots=surveyOrder(p),thermalDevices=includeThermoMarks?surveyThermoDeviceIds(p):new Set();
  const rows=deviceRows(p);
  const starterSpace=slots.some(({d})=>d.role==='feeder'&&d.motorChain)?105:0;
  const gridY=98, busY=302, rowsY=455+starterSpace;
@@ -376,6 +400,7 @@ export function surveyScheme(p, {emptyCell='',extraParameters=[],cadContentHeigh
    symbol(g,center,busY,d.kind,id,true,d.mount,motorRequested(p,d),d.poles);
    deviceLabels(g,d,center,busY+51,cellWidth-16,true);
    fittedText(g,accessoryText(p,d),center,busY+98,cellWidth-16,9,'MUTED',id,true);
+   if(thermalDevices.has(String(id)))thermalMark(g,d,center,busY-28);
   } else {
    const incoming=d.role==='incoming',x=left+40;
    let from=incoming?166:busY;
@@ -386,7 +411,8 @@ export function surveyScheme(p, {emptyCell='',extraParameters=[],cadContentHeigh
    }
    g.circle(x,busY,2.7,'NODE',id);
    const branchEnd=incoming?to:to-starterSpace;
-   drawDeviceBranch(g,p,d,x,from,branchEnd,incoming,cellRight-x-32);
+   const breaker=drawDeviceBranch(g,p,d,x,from,branchEnd,incoming,cellRight-x-32);
+   if(thermalDevices.has(String(id))){const y=breaker.y+24+7>branchEnd-1?breaker.y-22:breaker.y+24;thermalMark(g,d,breaker.x-23,y);}
    if(!incoming&&starterSpace)drawMotorPowerBranch(g,d,x,branchEnd,to);
    const tip=incoming?from+5:to;
    if(!incoming||!d.transformerKva)for(const side of [-1,1])g.line(x,tip,x+side*4,tip-6,'WIRE',id);

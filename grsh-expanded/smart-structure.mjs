@@ -1,4 +1,5 @@
 import {cadPath} from './smart-cad-paths.mjs';
+import {clearWireCrossings} from './smart-network-drawing.mjs';
 import {drawing} from './drawing.mjs';
 import {assignmentText,motorCommandGroups} from './smart-discrete.mjs';
 import {confirmedMeterLink,drawMeter,meterNote} from './smart-pm-drawing.mjs';
@@ -387,6 +388,13 @@ export function smartStructureDrawing(network=null){
   keep(p,upward?best.pts.reverse():best.pts);
  }
  for(const p of fallback)multi(p);
+ const refine=paths.filter(p=>p.points&&p.e.kind!=='zigbee').map(p=>({
+  path:p,kind:p.e.kind,open:p.e.open,locked:p.e.kind==='tcp'||p.e.kind==='ethernet',
+  points:p.points.map(q=>[q.x,q.y])
+ }));
+ clearWireCrossings(refine,{l:LEFT+5,r:W-10,t:YTOP-8,b:END_Y-5},
+  obstacles.map(b=>({l:b.x-4,r:b.x+b.w+4,t:b.y-4,b:b.y+b.h+4})));
+ for(const {path,points} of refine)path.points=points.map(([x,y])=>({x,y}));
  const rf=[];
  for(const p of paths){
   const {a,b,e}=p;
@@ -428,17 +436,28 @@ export function smartStructureDrawing(network=null){
   const channelText=node.kind==='io'?['di','do'].map(port=>channelCount(port)?(port.toUpperCase()+' '+channelCount(port)):'').filter(Boolean).join(' · '):'';
   const control=node.kind==='device'&&discrete.some(e=>e.kind==='do'&&e.automated)?
    (discrete.some(e=>e.projectedOnly)?'ТУ · резерв':'ТУ · ВКЛ/ОТКЛ')+' · '+channelCount('do')+' DO':'';
+  const localDrive=node.kind==='device'&&n.avr?.devices?.find(d=>d.deviceId===node.deviceId)?.drive||null;
+  const inputControl=node.kind==='device'?node.inputControl:null;
   const pmStatus=meter?(profile.some(e=>e.kind==='tcp'&&!e.open)?'ТИ · Modbus TCP':'Нет маршрута'):'';
-  const sub=pmStatus||control||channelText||(req?'Запрос АСУ → АВР':ports.length?'Проект: '+ports.map(v=>'P'+v).join(' / '):'');
+  const sub=pmStatus||localDrive?.label||inputControl?.label||control||channelText||(req?'Запрос АСУ → АВР':ports.length?'Проект: '+ports.map(v=>'P'+v).join(' / '):'');
   const labelX=icon.x+icon.w+7,room=x+w-labelX-8;
   const radio=profile.find(e=>e.kind==='zigbee'),ref=node.frame||node.ref||node.gatewayRef||node.candidateRef||captions[node.kind];
   const desc=meter?'Ввод '+meter.position+' · дверь':node.interface==='zigbee'?'Zigbee · '+(radio?.qty||node.qty||1):[ref,node.trip?.replace(/^SystemeLogic /,''),
     node.status==='missing'?'Не назначено':node.proposed?'проект':link?.signals].filter(Boolean).join(' · ');
-  text(labelX,y+(sub?14:20),room-(radio?18:0),node.label,17,'SMART_TEXT',false);
-  text(labelX,y+(sub?32:43),room,desc,12,node.status==='missing'?'SMART_WARN':'SMART_MUTED',false);
-  if(sub)text(labelX,y+48,room,sub,12,pmStatus?(pmStatus==='Нет маршрута'?'SMART_WARN':'SMART_TCP'):control?(discrete.some(e=>e.projectedOnly)?'SMART_WARN':'SMART_DO'):channelText?'SMART_TEXT':req?'SMART_AVR':'SMART_RTU',false);
+  if(inputControl&&localDrive){
+   text(labelX,y+11,room,node.label,15,'SMART_TEXT',false);
+   text(labelX,y+25,room,desc,10,node.status==='missing'?'SMART_WARN':'SMART_MUTED',false);
+   text(labelX,y+39,room,localDrive.label,11,localDrive.confirmed?'SMART_HEAD':'SMART_WARN',false);
+   text(labelX,y+53,room,inputControl.label,11,inputControl.localReady?'SMART_DO':'SMART_WARN',false);
+  }else{
+   text(labelX,y+(sub?14:20),room-(radio?18:0),node.label,17,'SMART_TEXT',false);
+   text(labelX,y+(sub?32:43),room,desc,12,node.status==='missing'?'SMART_WARN':'SMART_MUTED',false);
+   if(sub)text(labelX,y+48,room,sub,12,pmStatus?(pmStatus==='Нет маршрута'?'SMART_WARN':'SMART_TCP'):inputControl?(inputControl.mode==='digital-assigned'?'SMART_DO':'SMART_WARN'):control?(discrete.some(e=>e.projectedOnly)?'SMART_WARN':'SMART_DO'):channelText?'SMART_TEXT':req?'SMART_AVR':'SMART_RTU',false);
+  }
   cards.push({id:node.deviceId&&node.kind==='device'?node.deviceId:node.id,kind:node.kind,panelId:node.panelId,
    name:node.label,bbox:{x,y,w,h},provisional:node.proposed,
+   ...(localDrive?{avrDrive:localDrive}:{}),
+   ...(inputControl?{inputControl}:{}),
    ...(meter?{meter,ref:meter.ref,sourceDeviceId:meter.deviceId,port:meter.port,readOnly:true,commandsEnabled:false}:{}),
    rows:profile.map(e=>({name:e.contact||e.accessories||e.via||e.kind,port:e.kind,signals:e.signals,
     via:e.open?'Не назначено':[positions.get(e.from===node.id?e.to:e.from)?.node.label,

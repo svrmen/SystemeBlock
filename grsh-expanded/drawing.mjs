@@ -233,8 +233,9 @@ export function svg(g) {
    return `<rect class="s-PLATE_HIT" data-plate="${escape(s.id)}" tabindex="0" role="button" aria-label="${label}" x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}"><title>${label}</title></rect>`;
   }
   const attrs=`class="s-${s.layer}"${s.motorTarget?' data-motor-part="'+escape(s.motorTarget)+'"':''}${target?` data-object="${escape(s.id)}" tabindex="0" role="button"${title}`:
-   s.id&&g.layout?` data-layout-part="${escape(s.id)}"`:''}${s.rowDeviceId?` data-din-row="${escape(s.rowDeviceId)}"`:''}`;
+   s.id&&g.layout?` data-layout-part="${escape(s.id)}"`:''}${s.rowDeviceId?` data-din-row="${escape(s.rowDeviceId)}"`:''}${s.layer==='THERMO_QF_MARK'&&s.role?` data-thermal-role="${escape(s.role)}"`:''}`;
   if(s.type==='line')return `<line ${attrs} x1="${s.x}" y1="${s.y}" x2="${s.x2}" y2="${s.y2}"/>`;
+  if(s.type==='polyline'&&s.layer==='THERMO_QF_MARK')return `<polyline ${attrs} points="${s.points.map(p=>p.join(',')).join(' ')}"/>`;
   if(g.layout&&s.layer==='HIT'&&g.objectLabels?.get(s.id)?.includes(' · слева: ')){
    return `<rect ${attrs} x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}"><title>${escape(g.objectLabels.get(s.id))}</title></rect>`;
   }
@@ -262,9 +263,10 @@ function drawingEntities(g) {
  for (const s of g.shapes) {
   if (['HIT','BUSHIT','COLUMN_HIT','PLATE_HIT'].includes(s.layer)) continue;
   const group=g.columnGroups?.find(c=>c.ids.includes(s.id))?.id||null;
-  const add=(type,...data)=>entities.push({type,layer:s.layer,data,group});
+  const add=(type,...data)=>entities.push({type,layer:s.layer,data,group,...(s.layer==='THERMO_QF_MARK'?{color:3}:{})});
   const line=(x,y,a,b)=>add('LINE',10,x,20,-y,30,0,11,a,21,-b,31,0);
   if (s.type==='line') line(s.x,s.y,s.x2,s.y2);
+  if(s.type==='polyline'&&s.layer==='THERMO_QF_MARK')for(let i=1;i<s.points.length;i++)line(...s.points[i-1],...s.points[i]);
   if (s.type==='rect') {
    const r=s.x+s.w,b=s.y+s.h;
    line(s.x,s.y,r,s.y);line(r,s.y,r,b);line(r,b,s.x,b);line(s.x,b,s.x,s.y);

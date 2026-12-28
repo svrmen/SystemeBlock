@@ -93,13 +93,13 @@ function triangle(img,depth,ids,id,a,b,c,rgb){
 }
 export function createScene(container,p,onSelect,mode='inside',showLabels=false,showPlastrons=false,options={}){
  const g=withDoorMeters(p,buildCabinetView(p)),opp=options.opposed?opposedPreview(p,g,options.aisle):null;
- const dims=opp?.bounds||g,center={x:dims.width/2,y:dims.height/2,z:opp?-opp.gap/2:g.depth/2};
+ const actual=opp?.bounds||g,dims=actual,center={x:dims.width/2,y:dims.height/2,z:opp?-opp.gap/2:g.depth/2};
  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{alpha:false});
  if(!ctx)throw Error('Для отрисовки нужен Canvas 2D.');
  canvas.dataset.renderer='software';canvas.style.touchAction='none';canvas.style.cursor='grab';
  canvas.setAttribute('aria-label','Объёмная модель НКУ · вращение и масштабирование');
  const note=document.createElement('div');note.className='loading';note.style.pointerEvents='none';
- note.textContent='Габаритная 3D-модель · '+[dims.width,dims.height,dims.depth].join(' × ')+' мм';
+ note.textContent='Габаритная 3D-модель НКУ · '+[actual.width,actual.height,actual.depth].join(' × ')+' мм';
  container.append(canvas,note);
  const open=new Set(),devs=new Map(p.devices.map(d=>[d.id,d]));
  let yaw=.43,pitch=.30,zoom=1,panX=0,panY=0,alive=true,ids,frame,shapes,ratio=1;
