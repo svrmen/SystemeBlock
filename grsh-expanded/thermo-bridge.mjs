@@ -13,7 +13,7 @@ export function makeThermoBridge({getBook,getView,getHistory,persist,toast,refre
  let waitId;
  const stopWaiting=()=>{if(waitId!=null)window.clearTimeout(waitId);waitId=null};
  const indicate=message=>{stopWaiting();status.hidden=!message;status.textContent=message||'';frame.classList.toggle('thermo-loading',!!message)};
- const entry='./thermomonitoring/index.html?embed=1&v=r16-1229';
+ const entry='./thermomonitoring/index.html?embed=1&v=r16-1229b';
  function offerRetry(token,board){
   if(token!==request||boardNow()!==board||getView()!=='thermomonitoring'||status.hidden)return;
   indicate(document.documentElement?.dataset?.surveyDwgEndpoint

@@ -185,7 +185,7 @@ function lead(rec,boxes,bounds){
   gw&&edge.kind==='rtu'?cy(b)+(node.sharedIfm?-22:22)+(rank-total+1)*13:null;
  const aisle=side==='right'&&node.kind==='gateway'&&node.sharedIfm?
   Math.max(0,...boxes.filter(t=>t.id===null&&t.b<b.y&&t.b>b.y-15&&t.l<rx(b)&&t.r>rx(b)).map(t=>t.r-rx(b)+8)):0;
- const dis=aisle|| (edge.jumper?9:topDevice(node)?10:node.kind==='device'?12:node.kind==='ifm'&&edge.kind==='rtu'?16:8);
+ const dis=aisle|| (edge.jumper||rec.shortRtu?9:topDevice(node)?10:node.kind==='device'?12:node.kind==='ifm'&&edge.kind==='rtu'?16:8);
  const alternatives=[side,...Object.keys(sides).filter(k=>k!==side)];
  for(const s of alternatives){
   const [dx,dy]=sides[s];
@@ -219,7 +219,11 @@ function attach(edges,nodes,boxes,bounds){
   if(n.kind==='ifm'&&e.jumper)order=order<cx(n.bbox)?-Infinity:Infinity;
   if(n.kind==='device'&&e.kind==='rtu'&&peer?.kind==='gateway'&&!peer.logical)
    order=peer.sharedIfm?cx(peer.bbox):Infinity;
-  groups.get(key).push({edge:e,node:n,side,key:k+'Lead',near,order});
+  // Keep the RTU link across a mounting gap in line with adjacent IFM links.
+  // The actual cable remains RS-485 only, never a power jumper.
+  const shortRtu=e.kind==='rtu'&&n.kind==='ifm'&&peer?.kind==='ifm'&&!peer.offView&&
+   n.panelId===peer.panelId&&n.railSlot===peer.railSlot&&Math.abs(n.railIndex-peer.railIndex)===1;
+  groups.get(key).push({edge:e,node:n,side,key:k+'Lead',near,order,shortRtu});
  }
  for(const group of groups.values()){
   group.sort((a,b)=>Number(a.near)-Number(b.near)||a.order-b.order);
