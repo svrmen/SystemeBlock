@@ -45,7 +45,7 @@ export function inputControlDisplay(project,d,network=null){
   const remoteAssigned=localReady&&!!profile?.remoteTargetId;
   return {...base,mode:'avr-local',localOnly:true,localReady,showLocalBadge:localReady,controller:c?.label||null,
    label:localReady?(plc?'ТУ: АВР / ПЛК':'ТУ: АВР'):'ТУ: АВР не настроено',
-   remoteLabel:remoteAssigned?'АСУ: запрос назначен':'АСУ: не настроено',
+   remoteLabel:remoteAssigned?'АСУ: запрос назначен':profile?.remoteRequested?'Проверить запрос АСУ':'',
    remoteAssigned,controllerProposed:c?.status==='estimate',
    detail:[localReady?(c.status==='estimate'?'Местный АВР, проектный контроллер '+c.label+'.':'Местный АВР, выбран '+c.label+'.'):'Местный АВР: подтвердить привод, контроллер и схему.',
     remoteAssigned?'АСУ передаёт только запрос разрешённого сценария; решение принимает местный АВР.':profile?.remoteTargetId?'Запрос привязан к контроллеру, но исполнительный путь аппарата не подтверждён.':profile?.requests?.[0]||'Внешний запрос к контроллеру не назначен.',

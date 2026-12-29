@@ -13,12 +13,12 @@ export function makeThermoBridge({getBook,getView,getHistory,persist,toast,refre
  let waitId;
  const stopWaiting=()=>{if(waitId!=null)window.clearTimeout(waitId);waitId=null};
  const indicate=message=>{stopWaiting();status.hidden=!message;status.textContent=message||'';frame.classList.toggle('thermo-loading',!!message)};
- const entry='./thermomonitoring/index.html?embed=1&v=r15-1228';
+ const entry='./thermomonitoring/index.html?embed=1&v=r16-1229';
  function offerRetry(token,board){
   if(token!==request||boardNow()!==board||getView()!=='thermomonitoring'||status.hidden)return;
   indicate(document.documentElement?.dataset?.surveyDwgEndpoint
    ?'Вкладка 08 не отвечает. Проверьте подключение к интернету и повторите загрузку.'
-   :'Вкладка 08 не отвечает. После перезагрузки компьютера запустите «НКУ — Офлайн R15» на рабочем столе.');
+   :'Вкладка 08 не отвечает. После перезагрузки компьютера запустите «НКУ — Офлайн R16» на рабочем столе.');
   const retry=document.createElement('button');
   retry.type='button';retry.textContent='Повторить';
   retry.onclick=()=>{

@@ -3,7 +3,7 @@ import * as T from 'three';
 import {monitoredPhase} from './solver.mjs';
 import {detailCamera} from './preview-mount.mjs';
 import {makeConnectionPreview,connectionDetail} from './connection-preview.mjs';
-import {labelLayout,drawCallouts} from './sensor-labels.mjs';
+import {nearestMarker,hoverText} from './hover-target.mjs';
 const modelFit=p=>p.status==='candidate-on-native-conductor'&&p.strapStatus==='schematic-strap-no-clasp';
 const selectedMarkerColor='#0a8165';
 // Selection and physical placement are separate: all selected points share one fill.
@@ -91,7 +91,7 @@ export function createRenderer(container,geometry,onPick=()=>{}){
  const p0=new T.Vector3(),worldTarget=new T.Vector3(W/2,H*.49,-D/2);
  let w=1,h=1,dpr=1,dead=false,raf=0,mode='inside',view='iso',hover=null,down=null,dragged=false,selected=new Set(),chosen=new Map(),projected=[],pointer=null,filtered=null,initial=true,autoFit=true;
  const locs=(geometry.locations||[]).filter(p=>p.frame!=='S9FN'&&!p.modular&&[p.x,p.y,p.z].every(Number.isFinite)).map(p=>({...p,groupId:p.groupId||p.id,wp:p.mount?.center?.length===3?new T.Vector3(p.mount.center[0],p.mount.center[1],-p.mount.center[2]):new T.Vector3(p.x,p.y,-p.z)})),byId=new Map(locs.map(p=>[p.id,p])),groups=new Map();
- let neutralMode,connection=makeConnectionPreview(geometry),connectionSignature=null,articleLabels=[],connectionFocus='',detail=null,overviewNote='',actors=[],recipients=[],outerBounds=[];
+ let neutralMode,connection=makeConnectionPreview(geometry),connectionSignature=null,articleLabels=[],connectionFocus='',detail=null,overviewNote='',actors=[],recipients=[],hitTargets=[];
  const previewNote=document.createElement('span');previewNote.className='tm-preview-note';previewNote.hidden=true;container.append(previewNote);
  const markerPosition=p=>{
   const site=connection.sites.get(p.id);
@@ -108,11 +108,41 @@ export function createRenderer(container,geometry,onPick=()=>{}){
  const resolveGroup=id=>groups.get(id)||groups.get(byId.get(id)?.groupId);
  const selectedGroups=new Set();
  const tip=document.createElement('div');Object.assign(tip.style,{display:'none',position:'absolute',zIndex:'3',maxWidth:'275px',overflowWrap:'anywhere',pointerEvents:'none',font:'600 12px/1.4 system-ui,sans-serif',background:'#17352ff5',border:'1px solid #759e90',borderRadius:'7px',color:'#fff',padding:'6px 9px',boxShadow:'0 2px 6px #19332b26'});container.append(tip);
- const updateTip=()=>{if(!hover||!pointer||dragged){tip.style.display='none';return}const loc=groups.get(hover);if(!loc){tip.style.display='none';return}const refs=[...new Set(loc.members.map(p=>chosen.get(p.id)?.sensorRef).filter(Boolean))];const mounted=new Set(stage?.mountPlacements?.().filter(modelFit).map(p=>p.id)||[]),hasBody=loc.members.every(p=>mounted.has(p.id));tip.textContent=(loc.columnLabel?loc.columnLabel+' · ':'')+(loc.label||loc.id)+' · '+loc.members.length+' '+(loc.members.length===1?'позиция':'поз.')+(refs.length?' · '+refs.join(', '):'')+(selectedGroups.has(loc.id)?(loc.members.some(p=>chosen.get(p.id)?.status==='unresolved')?' · Условное место · Не подобрано':loc.scenarioOnly?(loc.members.some(m=>m.variantKind==='adjacent-joint-tap')?' · Дополнительно ГШ–РШ'+(hasBody?'':' · Условное место'):' · Вариант подключения · Условное место'):loc.members.some(p=>connection.sites.has(p.id))?' · Условное место':hasBody?' · Предварительная посадка на шине':loc.members.some(p=>p.mount?.strapReview==='collision-with-copper')?' · Условное место · Проверить крепление датчика':' · Условное место · Место установки уточнить'):'');tip.style.display='block';tip.style.left=CLAMP(pointer.x+13,5,Math.max(5,w-tip.offsetWidth-6))+'px';tip.style.top=CLAMP(pointer.y+15,4,Math.max(4,h-tip.offsetHeight-6))+'px'};
+ tip.setAttribute('role','tooltip');
+ const pointerRay=new T.Raycaster(),cabinetBox=new T.Box3();
+ function cabinetAt(x,y){
+  if(detail||mode==='bus'||!currentPreview.cabinetPlacements.length)return null;
+  pointerRay.setFromCamera({x:x/w*2-1,y:1-y/h*2},camera);
+  return currentPreview.cabinetPlacements.find(c=>{
+   cabinetBox.min.set(c.x,c.y,-c.z-c.depth);
+   cabinetBox.max.set(c.x+c.width,c.y+c.height,-c.z);
+   return pointerRay.ray.intersectsBox(cabinetBox);
+  });
+ }
+ function updateTip(){
+  articleLabels=[];tip.style.display='none';
+  if(!pointer||dragged||down||chooser||dead)return;
+  const group=groups.get(hover),cabinet=!group&&cabinetAt(pointer.x,pointer.y);
+  if(!group&&!cabinet)return;
+  const label=hoverText(group,chosen,cabinet);
+  if(!label)return;
+  if(group&&selectedGroups.has(group.id))articleLabels=[{ref:label}];
+  tip.textContent=label;tip.style.display='block';
+  const tw=tip.offsetWidth,th=tip.offsetHeight;
+  const x=pointer.x+tw+20<w?pointer.x+13:pointer.x-tw-13;
+  const y=pointer.y+th+21<h?pointer.y+15:pointer.y-th-15;
+  tip.style.left=CLAMP(x,5,Math.max(5,w-tw-6))+'px';
+  tip.style.top=CLAMP(y,4,Math.max(4,h-th-6))+'px';
+ }
  let chooser=null;
  function closeChooser(){if(!chooser)return;chooser.remove();chooser=null}
  function chooseHere(x,y){
-  const hits=projected.map(m=>({m,d:Math.hypot(m.x-x,m.y-y)})).filter(a=>a.d<=8.5).sort((a,b)=>a.d-b.d||a.m.z-b.m.z);if(!hits.length)return;const best=hits[0].d;
+  const hits=projected.map(m=>({m,d:Math.hypot(m.x-x,m.y-y)})).filter(a=>a.d<=8.5).sort((a,b)=>a.d-b.d||a.m.z-b.m.z);if(!hits.length){
+   const group=nearestMarker(hitTargets,x,y);
+   if(group)onPick(group);
+   return;
+  }
+  const best=hits[0].d;
   // One marker selects all conductors at one physical location. Overlapping groups are distinct.
   const ambiguous=hits.filter(a=>a.d<=best+(best<.8?.55:1.55));
   if(ambiguous.length===1){onPick(hits[0].m.p.id);return}
@@ -140,54 +170,54 @@ export function createRenderer(container,geometry,onPick=()=>{}){
   raf=0;if(dead||!oc)return;camera.updateMatrixWorld();const key=camera.matrixWorld.elements.join('/')+'/'+mode+'/'+w+'/'+h+'/'+stage.revision();
   if(renderer)renderer.render(scene,camera);else if(swContext&&lastSceneKey!==key){swContext.setTransform(dpr,0,0,dpr,0,0);drawSoftware(swContext,w,h,camera,soft,mode);if(mode!=='closed'&&sensorVisibility)drawSoftwareBands(swContext,w,h,camera,stage.displayBands());softwareBodyCount=drawSoftwareSensors(swContext,w,h,camera,stage.sensorBodies(),mode,sensorVisibility,soft)||0}lastSceneKey=key;
   oc.setTransform(dpr,0,0,dpr,0,0);oc.clearRect(0,0,w,h);projected=[];
-  const blocked=[];
-  for(const corners of outerBounds){
-   let x=w,y=h,X=0,Y=0;
-   for(const c of corners){
-    p0.copy(c).project(camera);if(p0.z< -1||p0.z>1)continue;
-    const u=(p0.x+1)*w/2,v=(1-p0.y)*h/2;
-    x=Math.min(x,u);y=Math.min(y,v);X=Math.max(X,u);Y=Math.max(Y,v);
-   }
-   if(X>x&&Y>y&&X-x<w*.65&&Y-y<h*.8)blocked.push({x,y,w:X-x,h:Y-y});
-  }
-  if(!detail&&mode!=='bus')for(const cabinet of currentPreview.cabinetPlacements){p0.set(cabinet.x+cabinet.width/2,cabinet.y+cabinet.height+85,-cabinet.z).project(camera);if(p0.z< -1||p0.z>1||Math.abs(p0.x)>1||Math.abs(p0.y)>1)continue;let sx=(p0.x+1)*w/2,sy=(1-p0.y)*h/2;const txt='Шкаф ТМ · '+(cabinet.ref||'вариант');oc.font='600 11px system-ui';oc.textAlign='center';oc.textBaseline='middle';const tw=oc.measureText(txt).width;sx=CLAMP(sx,tw/2+7,Math.max(tw/2+7,w-tw/2-7));sy=CLAMP(sy,11,Math.max(11,h-11));oc.fillStyle='#ffffffdf';oc.fillRect(sx-tw/2-5,sy-9,tw+10,18);oc.fillStyle='#244e43';oc.fillText(txt,sx,sy);blocked.push({x:sx-tw/2-5,y:sy-9,w:tw+10,h:18})}
+  hitTargets=[];
   previewNote.hidden=!previewNote.textContent||(mode==='closed'&&!connection.busways.length);
-  if(mode==='closed'){hover=null;articleLabels=[];updateTip();return}
+  if(mode==='closed'){hover=null;updateTip();return}
   for(const p of groups.values()){if(detail&&!detail.groups.has(p.id))continue;if(p.scenarioOnly&&!selectedGroups.has(p.id))continue;if(!detail&&filtered&&!filtered.has(p.id))continue;p0.copy(p.wp).project(camera);if(p0.z>1||p0.z<-1)continue;const x=(p0.x+1)*w*.5,y=(1-p0.y)*h*.5;if(x<-8||x>w+8||y<-8||y>h+8)continue;projected.push({x,y,z:p0.z,p})}
   projected.sort((a,b)=>Number(selectedGroups.has(a.p.id))-Number(selectedGroups.has(b.p.id))||b.z-a.z);
-  const installed=new Set(stage?.mountPlacements?.().filter(modelFit).map(p=>p.id)||[]);for(const m of projected){const active=selectedGroups.has(m.p.id),over=m.p.id===hover,problem=m.p.members.some(p=>chosen.get(p.id)?.status==='unresolved'),sketch=m.p.scenarioOnly,conditional=active&&!m.p.members.every(p=>installed.has(p.id));
-    // Leave the actual bodies and straps uncovered in the detailed view.
-    if(detail&&active){
-     for(const member of m.p.members){
-      p0.copy(member.wp).project(camera);
-      const s=Math.max(4,17*h/(Math.max(1,camera.position.distanceTo(member.wp))*2*Math.tan(camera.fov*Math.PI/360)));
-      blocked.push({x:(p0.x+1)*w/2-s,y:(1-p0.y)*h/2-s,w:s*2,h:s*2});
-     }
-     continue;
-    }
+  const installed=new Set(stage?.mountPlacements?.().filter(modelFit).map(p=>p.id)||[]);
+  for(const m of projected){
+   const active=selectedGroups.has(m.p.id);
+   if(!detail||!active)hitTargets.push(m);
+   if(!active)continue;
+   for(const member of m.p.members){
+    p0.copy(member.wp).project(camera);
+    if(p0.z< -1||p0.z>1)continue;
+    const x=(p0.x+1)*w/2,y=(1-p0.y)*h/2;
+    if(detail||Math.hypot(x-m.x,y-m.y)>=5)hitTargets.push({x,y,z:p0.z,p:m.p});
+   }
+  }
+  hover=pointer&&!down&&!dragged?nearestMarker(hitTargets,pointer.x,pointer.y):null;
+  for(const m of projected){
+    const active=selectedGroups.has(m.p.id),over=m.p.id===hover,problem=m.p.members.some(p=>chosen.get(p.id)?.status==='unresolved'),sketch=m.p.scenarioOnly,conditional=active&&!m.p.members.every(p=>installed.has(p.id));
+    if(detail&&active)continue;
     if(active||over){for(const member of m.p.members){p0.copy(member.wp).project(camera);if(p0.z>1||p0.z<-1)continue;const sx=(p0.x+1)*w/2,sy=(1-p0.y)*h/2;if(Math.hypot(sx-m.x,sy-m.y)<5)continue;oc.beginPath();oc.arc(sx,sy,active?2.8:2.1,0,Math.PI*2);oc.fillStyle=active?selectedMarkerColor:'#7da99c';oc.fill();oc.strokeStyle='#fff';oc.lineWidth=.85;oc.stroke();if(active&&!installed.has(member.id))conditionalRing(oc,sx,sy,4.35)}}
-    const r=over?7:active?5.8:4.1;oc.beginPath();if(sketch){oc.moveTo(m.x,m.y-r-1);oc.lineTo(m.x+r+1,m.y);oc.lineTo(m.x,m.y+r+1);oc.lineTo(m.x-r-1,m.y);oc.closePath()}else oc.arc(m.x,m.y,r,0,Math.PI*2);
+    const r=over?6:active?4:3.1;oc.beginPath();if(sketch){oc.moveTo(m.x,m.y-r-1);oc.lineTo(m.x+r+1,m.y);oc.lineTo(m.x,m.y+r+1);oc.lineTo(m.x-r-1,m.y);oc.closePath()}else oc.arc(m.x,m.y,r,0,Math.PI*2);
     oc.fillStyle=active?selectedMarkerColor:(sketch?'#f2e5cf':'#f4fcf8');oc.strokeStyle=active?'#fff':(sketch?'#966b32':'#43796e');oc.lineWidth=active?1.5:1.15;oc.fill();oc.stroke();
     if(active&&(problem||conditional))conditionalRing(oc,m.x,m.y,r+2.25);
-    if(active&&!sketch){oc.font='600 8px system-ui';oc.textAlign='center';oc.textBaseline='middle';oc.fillStyle='#fff';oc.fillText(String(m.p.members.length),m.x,m.y+.35)}
-    if(over){oc.beginPath();oc.arc(m.x,m.y,r+2.7,0,Math.PI*2);oc.strokeStyle='#204e40';oc.lineWidth=1.5;oc.stroke()}
+    if(over||m.p.id===connectionFocus){oc.beginPath();oc.arc(m.x,m.y,r+2.7,0,Math.PI*2);oc.strokeStyle='#204e40';oc.lineWidth=1.5;oc.stroke()}
   }
-  oc.font='600 11px "Segoe UI",sans-serif';
-  const targets=projected.map(({p,x,y})=>{
-   const active=selectedGroups.has(p.id);
-   const refs=active?[...new Set(p.members.map(m=>chosen.get(m.id)?.sensorRef).filter(Boolean))]:[];
-   return {id:p.id,x,y,kind:p.category,lateral:detail?.type==='busway',ref:refs.join(' / '),focus:p.id===hover||!hover&&p.id===connectionFocus,conditional:!p.members.every(m=>installed.has(m.id))};
-  });
-  if(!previewNote.hidden)blocked.push({x:6,y:h-previewNote.offsetHeight-13,w:previewNote.offsetWidth+10,h:previewNote.offsetHeight+12});
-  articleLabels=labelLayout(targets,w,h,t=>oc.measureText(t).width,blocked);
-  drawCallouts(oc,articleLabels);updateTip()
+  updateTip();
  }
- function nearest(x,y){let hit=null,ds=Infinity;for(const m of projected){const score=(m.x-x)**2+(m.y-y)**2;if(score<ds||score===ds&&m.z<hit.z){hit=m;ds=score}}return ds<=72?hit?.p.id:null}
  function local(e){const rect=base.getBoundingClientRect();return {x:e.clientX-rect.left,y:e.clientY-rect.top}}
- function pointerdown(e){closeChooser();if(e.button!==0){dragged=true;return}const p=local(e);down={...p,id:e.pointerId};dragged=false}
- function pointermove(e){const pt=local(e);pointer=pt;if(down&&Math.hypot(pt.x-down.x,pt.y-down.y)>4)dragged=true;const next=dragged||mode==='closed'?null:nearest(pt.x,pt.y);if(next!==hover){hover=next;invalidate()}else if(next)updateTip();base.style.cursor=dragged?'grabbing':next?'pointer':'grab'}
- function pointerup(e){const pt=local(e),ok=down&&down.id===e.pointerId&&e.button===0&&!dragged&&Math.hypot(pt.x-down.x,pt.y-down.y)<=4;down=null;dragged=false;if(ok&&mode!=='closed')chooseHere(pt.x,pt.y)}
- function leave(){hover=null;pointer=null;invalidate()}
+ function pointerdown(e){
+  closeChooser();hover=null;tip.style.display='none';articleLabels=[];
+  if(e.button!==0){dragged=true;return}
+  down={...local(e),id:e.pointerId};dragged=false;
+ }
+ function pointermove(e){
+  pointer=local(e);
+  if(down&&Math.hypot(pointer.x-down.x,pointer.y-down.y)>4)dragged=true;
+  const next=dragged||down||mode==='closed'?null:nearestMarker(hitTargets,pointer.x,pointer.y);
+  if(next!==hover){hover=next;invalidate()}
+  updateTip();base.style.cursor=dragged?'grabbing':next?'pointer':'grab';
+ }
+ function pointerup(e){
+  const pt=local(e),ok=down&&down.id===e.pointerId&&e.button===0&&!dragged&&Math.hypot(pt.x-down.x,pt.y-down.y)<=4;
+  down=null;dragged=false;pointer=null;
+  if(ok&&mode!=='closed')chooseHere(pt.x,pt.y);
+ }
+ function leave(){hover=null;pointer=null;updateTip();invalidate()}
  function cancel(){down=null;dragged=false;leave()}
  const events=[['pointerdown',pointerdown],['pointermove',pointermove],['pointerup',pointerup],['pointerleave',leave],['pointercancel',cancel]];
  events.forEach(([event,f])=>base.addEventListener(event,f));controls.addEventListener('change',invalidate);const manual=()=>{autoFit=false};controls.addEventListener('start',manual);resize();if(w<=2||h<=2)fit();invalidate();
@@ -225,7 +255,6 @@ export function createRenderer(container,geometry,onPick=()=>{}){
   if(rebuild){
    const shown=detail?{...connection,detail,solids:detail.solids}:connection;
    stage.setConnectionPreview(shown);
-   outerBounds=shown.solids.filter(b=>['busway-cut','busway-riser','entry-flange'].includes(b.role)).map(b=>bits.map(([i,j,k])=>new T.Vector3(b.x+b.w*i/2,b.y+b.h*j/2,-b.z+b.dep*k/2)));
    if(swContext)soft=detail?swShapes({solids:[detail.breaker,...detail.solids]}):[...baseSoft,...swShapes({solids:currentPreview.solids.concat(connection.solids)})];
    previewNote.textContent=detail?.note||overviewNote;
   }

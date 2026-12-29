@@ -10,7 +10,7 @@ import {planSmartNetwork} from './smart-network.mjs';
 import {applySmartMeasurements,smartMeasurementPlan,requiresSmart5E} from './smart-measurement.mjs';
 import {addSmartExtra,eligibleIfm,extraTypes,links,scheduleCsv,setSignalMode,signalSchedule} from './smart-panel.mjs';
 
-const tabs={facade:'Компоновка',diagram:'Структурная схема',devices:'Сигналы',pm:'Измерения на вводах',panels:'По панелям',equipment:'Оборудование',settings:'Порты и АВР'};
+const tabs={facade:'Компоновка',diagram:'Структурная схема',devices:'Сигналы',pm:'Измерения на вводах',panels:'По панелям',equipment:'Оборудование'};
 const entries=(o,fn)=>Object.entries(o).map(([k,v])=>fn(k,v)).join('');
 const opt=(key,label,value,disabled=false)=>`<option value="${E(key)}" ${key===value?'selected':''} ${disabled?'disabled':''}>${E(label)}</option>`;
 const title=c=>c.name+(c.section?' · Секция '+c.section:'');

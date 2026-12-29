@@ -99,6 +99,14 @@ function anchors(paths,boxes){
   const hasCord=b.node.kind==='device'&&side==='top'||b.node.kind==='ifm'&&side==='bottom';
   const w=hasCord?b.w*.76:b.w,mid=b.x+w/2+(hasCord&&cordLeft.has(b.node.id)?b.w-w:0);
   const pitch=Math.min(b.node.kind==='switch'?68:46,(w-32)/Math.max(1,list.length-1));
+  // With the IFM directly above an incomer, its gateway drop must pass
+  // on the open side of the bank instead of cutting that short lead.
+  if(b.node.kind==='device'&&list.some(r=>r.path.e.kind==='rtu'&&r.path.a.node.kind==='ifm')){
+   for(const r of list)if(r.path.e.kind==='rtu'&&r.path.b?.node.kind==='gateway'){
+    const bank=boxes.filter(z=>z.node.kind==='ifm'&&z.node.panelId===b.node.panelId);
+    if(bank.length>1&&bank.every(z=>z.x>=b.x))r.there=xc(b)-b.w/2;
+   }
+  }
   list.sort((a,b)=>{
    if(a.path.under&&b.path.under&&a.key==='u'&&b.key==='u'&&
       Math.sign(a.there-xc(a.here))===Math.sign(b.there-xc(b.here)))
@@ -160,14 +168,44 @@ export function smartStructureDrawing(network=null){
   // Place the I/O block and its dry contacts on the side nearest the
   // controlled CCBs. Keep each IFM directly over its own breaker.
   const ioWeight=linked.map(d=>(byNode.get(d.id)??[]).filter(e=>!e.open&&['di','do'].includes(e.kind)).length);
-  const leftIo=rs[1].some(v=>v.kind==='io')&&(joinSide.has(p.id)?joinSide.get(p.id)==='right':
-   ioWeight.reduce((s,n,i)=>s+n*(linked.length-1-2*i),0)>0);
+  // Put the unpaired ends on the boundary facing the remote IFM bank.
+  // Preserve the vertical alignment of every local CCB/IFM pair.
+  const across=rs.slice(1).flat().flatMap(v=>(byNode.get(v.id)??[])
+   .filter(e=>e.kind==='ulp'&&!e.open).map(e=>byId.get(e.from===v.id?e.to:e.from)?.panelId))
+   .filter(id=>id!==p.id&&panelOrder.has(id));
+  const leftIo=rs[1].some(v=>v.kind==='io')?(joinSide.has(p.id)?joinSide.get(p.id)==='right':
+   ioWeight.reduce((s,n,i)=>s+n*(linked.length-1-2*i),0)>0):
+   linked.length>0&&across.length>0&&across.every(id=>panelOrder.get(id)<panelOrder.get(p.id));
+  // Mirror the graphic order at both ends of a shared bank. Its serial
+  // addresses, physical slots and apparatus names are owned by the model.
+  const mirror=leftIo&&!rs[1].some(v=>v.kind==='io')&&rs[1].length>linked.length&&
+   rs[1].every(v=>v.kind==='ifm'&&v.railSlot===rs[1][0].railSlot);
+  if(mirror)linked.reverse();
   const sources=leftIo?[...standalone,...linked]:[...linked,...standalone];
   const matchedIds=new Set([...matched.values()].map(n=>n.id));
   const paired=linked.map(d=>matched.get(d.id)),others=rs[1].filter(n=>!matchedIds.has(n.id));
+  const incomingEnd=!paired.length&&others.length>1&&others.every(q=>q.kind==='ifm')&&
+   (byNode.get(others.at(-1).id)??[]).some(e=>e.kind==='rtu'&&e.from===others.at(-1).id&&standalone.some(d=>d.id===e.to));
+  if(mirror||incomingEnd)others.sort((a,b)=>b.railIndex-a.railIndex);
   const grid=Math.max(2,sources.length,paired.length+others.length),w=Math.max(grid,rs[0].length)*STEP+50;
   bands.push({p,rows:rs,x:edge,w,sources,interfaces:leftIo?[...others,...paired]:[...paired,...others],grid,leftIo,paired:paired.length});
   edge+=w+20;
+ }
+ // Match the graphic order across a panel boundary in either direction.
+ for(const band of bands){
+  const remote=new Map();
+  for(const [i,d] of band.sources.entries()){
+   const end=uplinks.get(d.id)?.to,host=byId.get(end)?.panelId;
+   if(!host||host===band.p.id)continue;
+   if(!remote.has(host))remote.set(host,[]);
+   remote.get(host).push({i,d,end});
+  }
+  for(const [id,bank] of remote){
+   const rank=new Map(bands.find(a=>a.p.id===id)?.interfaces.map((node,i)=>[node.id,i]));
+   if(!bank.every(q=>rank.has(q.end)))continue;
+   const order=bank.slice().sort((a,b)=>rank.get(a.end)-rank.get(b.end));
+   bank.forEach(({i},j)=>band.sources[i]=order[j].d);
+  }
  }
  const upperWidth=264*(Math.max(1,upper[0].length,upper[2].length)+2*Math.ceil(upper[1].length/2));
  const W=Math.max(1600,upperWidth+LEFT+72,edge+56);
@@ -395,6 +433,26 @@ export function smartStructureDrawing(network=null){
  clearWireCrossings(refine,{l:LEFT+5,r:W-10,t:YTOP-8,b:END_Y-5},
   obstacles.map(b=>({l:b.x-4,r:b.x+b.w+4,t:b.y-4,b:b.y+b.h+4})));
  for(const {path,points} of refine)path.points=points.map(([x,y])=>({x,y}));
+ // A tie's vertical RTU lead can separate an incomer from the AVR. A
+ // logical local request has no numbered PLC terminal. Try a bottom exit
+ // and a neighbouring graphic anchor only if both paths become fully clear.
+ const leads=paths.filter(p=>p.points&&p.e.kind!=='zigbee');
+ const runsOf=pts=>pts.slice(1).map((v,i)=>({x:Math.min(v.x,pts[i].x),y:Math.min(v.y,pts[i].y),
+  w:Math.abs(v.x-pts[i].x),h:Math.abs(v.y-pts[i].y)}));
+ const touches=(pts,lines)=>pts.slice(1).some((v,i)=>lines.some(l=>crosses(pts[i],v,l,4)));
+ const local=leads.filter(p=>p.e.kind==='avr'&&p.e.logicalOnly&&!p.e.open&&p.a.node.kind==='device'&&
+  p.b?.node.kind==='avr'&&p.a.y===row[2]&&p.v.y===p.b.y+p.b.h);
+ for(const p of local){
+  if(!leads.some(q=>q.e.kind==='rtu'&&touches(p.points,runsOf(q.points))))continue;
+  for(const other of local){
+   if(other===p||other.b!==p.b||other.points.length!==4||other.points[0].y!==row[2])continue;
+   const route=elbow({x:p.u.x,y:p.a.y+p.a.h},other.v,row[2]+CH+20);
+   const adjusted=elbow(other.u,p.v,other.points[1].y);
+   const occupied=leads.filter(q=>q!==p&&q!==other).flatMap(q=>runsOf(q.points));
+   if(!clear(route)||!clear(adjusted)||touches(route,occupied)||touches(adjusted,occupied)||touches(route,runsOf(adjusted)))continue;
+   p.points=route;other.points=adjusted;[p.v,other.v]=[other.v,p.v];break;
+  }
+ }
  const rf=[];
  for(const p of paths){
   const {a,b,e}=p;

@@ -218,7 +218,7 @@ function attach(edges,nodes,boxes,bounds){
   // continues to a gateway in another cabinet on that same side.
   if(n.kind==='ifm'&&e.jumper)order=order<cx(n.bbox)?-Infinity:Infinity;
   if(n.kind==='device'&&e.kind==='rtu'&&peer?.kind==='gateway'&&!peer.logical)
-   order=peer.sharedIfm?-Infinity:Infinity;
+   order=peer.sharedIfm?cx(peer.bbox):Infinity;
   groups.get(key).push({edge:e,node:n,side,key:k+'Lead',near,order});
  }
  for(const group of groups.values()){
@@ -260,7 +260,11 @@ function planUlpBundles(edges,nodes,panels,boxes,bounds,existing){
   if(!groups.has(key))groups.set(key,[]);
   groups.get(key).push({e,a,b,s:a.bbox,t:b.bbox});
  }
- for(const [key,items] of groups){
+ // Reserve the local combs before crossing a cabinet boundary. A short
+ // overflow row must not break the next panel's 12-way fan into singles.
+ const remote=items=>Number(items[0].a.panelId!==items[0].b.panelId);
+ const ordered=[...groups].sort((a,b)=>remote(a[1])-remote(b[1]));
+ for(const [key,items] of ordered){
   const n=items.length;
   if(n<2)continue;
   items.sort((a,b)=>cx(a.t)-cx(b.t));
@@ -279,26 +283,46 @@ function planUlpBundles(edges,nodes,panels,boxes,bounds,existing){
   // Outer conductors start at the outermost feeder and wrap around their
   // neighbours. Ranks are derived from actual rail coordinates, not QF names.
   const primary=!overhead&&items.some(q=>cy(q.s)<cy(items[0].s))?-1:1;
-  search:for(const pitch of [8,6])for(const side of [primary,-primary]){
-   const start=side===1?x2+18:x1-18;
+  // When the rightmost IFMs belong to another panel, keep the local
+  // returns on their left. A lower row can go over the top of the upper
+  // one, in parallel, rather than threading through its vertical cords.
+  const upper=rows[0],bridge=!remote(items)&&!overhead&&upper.length<n&&upper.length+rows[n-1].length===n&&
+   items.every((q,i)=>(i<upper.length?upper:rows[n-1]).includes(q))&&
+   ordered.some(([,v])=>remote(v)&&v[0].b.panelId===b.panelId&&v[0].t.y===items[0].t.y&&
+    v.every(q=>cx(q.t)>cx(items.at(-1).t)&&q.s.x<host.x));
+  const between=remote(items)&&items.every(q=>q.s.x>rx(host)&&q.s.y<targetY);
+  const feet=remote(items)?[14,24,36,...uniq(occupied.filter(z=>z.h&&z.t>targetY&&z.t<targetY+180).map(z=>z.t-targetY+8)).sort((a,b)=>b-a).slice(0,2)]:[14,24,36];
+  const layouts=[...(bridge?['wrap']:[]),...(between?['gap']:[]),primary,-primary];
+  search:for(const pitch of [8,6])for(const layout of layouts){
+   const gap=layout==='gap',wrap=layout==='wrap',side=wrap||gap?-1:layout;
+   const start=gap?Math.min(...items.map(q=>q.s.x))-18:side===1?x2+18:x1-18;
    const sideOf=o=>(side===1?o.r+9:o.l-9);
    const xs=uniq([start,...obstacles.map(sideOf),...occupied.map(sideOf)])
     .filter(x=>side*(x-start)>=0&&x+Math.min(0,side*(n-1)*pitch)>=left&&x+Math.max(0,side*(n-1)*pitch)<=right)
     .sort((a,b)=>(a-b)*side);
    for(const base of xs)for(const mode of ['side','top','bottom']){
     if(mode==='side'&&rows.some(r=>r.length>1))continue;
-    for(const lead of mode==='side'?[0]:[16,28,44,62])for(const foot of [14,24,36]){
+    if((gap||wrap)&&mode!=='top'||gap&&base-(n-1)*pitch<rx(host))continue;
+    for(const lead of mode==='side'?[0]:[16,28,44,62])for(const foot of feet){
      const paths=[],segments=[];
      let score=0,intersections=0,existingCross=0,validPlan=true;
      for(const [i,item] of items.entries()){
       const {s,t,a,b}=item,rank=side===1?n-i-1:i;
-      const trunk=base+side*(s.y>targetY?n-1-rank:rank)*pitch,tail=targetY+foot+rank*pitch;
+      const trunk=base+side*(s.y>targetY?n-1-rank:rank)*pitch,tail=targetY+foot+(gap?n-1-rank:rank)*pitch;
       const row=rows[i],above=mode==='top',dir=above?-1:1;
       const at=mode==='side'?[side===1?rx(s):s.x,cy(s)]:[cx(s),above?s.y:by(s)];
       const rowEdge=above?Math.min(...row.map(q=>q.s.y)):Math.max(...row.map(q=>by(q.s)));
       const rowRank=row.filter(q=>side*(cx(q.s)-cx(s))>0).length;
       const y=mode==='side'?at[1]:rowEdge+dir*(lead+rowRank*pitch);
-      const points=simplify([at,[at[0],y],[trunk,y],[trunk,tail],[cx(t),tail],[cx(t),targetY]]);
+      const lift=wrap&&i>=upper.length;
+      const route=[[at[0],y],[trunk,y]];
+      if(lift){
+       const lane=x2+18+(i-upper.length)*pitch,head=Math.min(...upper.map(q=>q.s.y))-lead-i*pitch;
+       if(lane>right||head<bounds.t){validPlan=false;break}
+       const level=rowEdge-lead-(n-1-i)*pitch;
+       route.splice(0,2,[at[0],level],[lane,level],[lane,head],[trunk,head]);
+      }
+      const points=simplify([at,...route,[trunk,tail],[cx(t),tail],[cx(t),targetY]]);
       if(points.length<4||y<bounds.t||y>bounds.b||tail>bounds.b){validPlan=false;break;}
       const lines=[];
       for(let j=1;j<points.length;j++){
@@ -319,7 +343,7 @@ function planUlpBundles(edges,nodes,panels,boxes,bounds,existing){
      // The first completely clear run on the preferred side avoids individual
      // detours to save just a few millimetres. Use the same conventions on
      // subsequent panels of the row.
-     if(!intersections&&!existingCross&&score<Infinity&&pitch===8&&side===primary)break search;
+     if(!intersections&&!existingCross&&score<Infinity&&pitch===8&&(wrap||gap||side===primary))break search;
     }
    }
   }
@@ -819,6 +843,8 @@ function endSymbol(g,t,id,layer,continuation){
 }
 function replanGatewayRisers(edges,nodes,panels,boxes,bounds,fixed){
  const bays=[...panels.values()].flatMap(p=>p.bays??[]);
+ // A filtered incomer without a side bay still has its own switch uplink.
+ if(!bays.length&&panels.size===1)return;
  const possible=edges.filter(e=>{
   const a=nodes.get(e.a),b=nodes.get(e.b);
   return lan(e)&&a?.kind==='gateway'&&!a.logical&&topDevice(b)&&panels.get(a.panelId)?.bays&&
@@ -853,7 +879,9 @@ function replanGatewayRisers(edges,nodes,panels,boxes,bounds,fixed){
    if(isClear(orig.q,bend,boxes)&&isClear(bend,t.q,boxes)&&separated(e.fanPoints))
     direct.set(e,{aLead:orig,fan:e.fan,fanPoints:e.fanPoints});
   }
-  const previous=e.fan;delete e.fan;delete e.fanPoints;e.needsBay=true;
+  const previous=e.fan;
+  const oldFan=e.fanPoints;
+  delete e.fan;delete e.fanPoints;e.needsBay=true;
   const serial=edges.filter(r=>r.kind==='rtu'&&!r.open&&(r.a===e.a||r.b===e.a))
    .map(r=>r.a===e.a?r.aLead:r.bLead).filter(Boolean);
   // Keep the rise in the same column if possible. A distant cable bay
@@ -901,7 +929,6 @@ function replanGatewayRisers(edges,nodes,panels,boxes,bounds,fixed){
        const pts=simplify([s.p,s.q,[sx,entry],[x,entry],[x,up],[tx,up],t.q,t.p]);
        if(!separated(pts))continue;
        e.aLead=s;e.fan={riser:x,landing:tx,lane:up,bayKind:bay.kind,bayPanelId:bay.panelId};e.fanPoints=pts;
-       for(let j=1;j<pts.length;j++){const [x,y]=pts[j],[u,v]=pts[j-1];chosen.push({x,y,u,v});}
        found=pts;break;
       }
      }
@@ -909,6 +936,46 @@ function replanGatewayRisers(edges,nodes,panels,boxes,bounds,fixed){
     if(found)break;
    }
    if(found)break;
+  }
+  // A remote side bay can pull the gateway cable back through the adjacent
+  // IFM bank. Keep the short in-panel approach if it is clearer. A cable
+  // bay at equal cost remains preferable. Preserve the actual jack.
+  if(oldFan&&previous&&found){
+   const crossings=pts=>pts.slice(1).reduce((sum,[x,y],i)=>{
+    const [u,v]=pts[i];
+    return sum+fixedLines.filter(l=>(l.v===l.y)!==(v===y)&&
+      Math.max(Math.min(x,u),Math.min(l.x,l.u))<=Math.min(Math.max(x,u),Math.max(l.x,l.u))&&
+      Math.max(Math.min(y,v),Math.min(l.y,l.v))<=Math.min(Math.max(y,v),Math.max(l.y,l.v))).length;
+   },0);
+   const local=panels.get(a.panelId).bbox;
+   const keep=previous.riser>local.x&&previous.riser<rx(local)&&separated(oldFan)&&
+    oldFan.slice(1).every((pt,i)=>isClear(oldFan[i],pt,boxes,i===0?a.card?.id??a.id:i===oldFan.length-2?b.card?.id??b.id:null))&&
+    crossings(oldFan)<crossings(found);
+   if(keep){e.aLead=orig;e.fan=previous;e.fanPoints=oldFan;}
+   // If both approaches cut the local controller leads, try a clear channel
+   // alongside the neighbouring gateway, with a separate turn below the DIN rail.
+   const [sx,sy]=orig.q,up=previous.lane;
+   if(up&&crossings(e.fanPoints)&&b.kind==='switch'&&!previous.straight){
+    const near=chosen.filter(l=>l.x===l.u&&Math.abs(l.y-l.v)>500&&Math.abs(l.x-sx)<900);
+    const options=uniq([...near.flatMap(l=>[l.x-16,l.x+16]),local.x+16,rx(local)-16])
+     .sort((u,v)=>Math.abs(u-sx)-Math.abs(v-sx));
+    bypass:for(const x of options)for(const y of [by(a.bbox)+12,by(a.bbox)+28,a.bbox.y-16]){
+     if(!within(x,y)||!within(x,up)||y<=up)continue;
+     const pts=simplify([orig.p,orig.q,[sx,y],[x,y],[x,up],[tx,up],t.p]);
+     if(!pts.slice(1).every((pt,i)=>isClear(pts[i],pt,boxes,i===0?a.card?.id??a.id:i===pts.length-2?b.card?.id??b.id:null)))continue;
+     const lower=pts.slice(0,-2);
+     if(!separated(pts)||crossings(lower)||lower.slice(1).some(([x,y],i)=>{
+      const [u,v]=lower[i];
+      return chosen.some(l=>Math.max(Math.min(x,u),Math.min(l.x,l.u))<=Math.min(Math.max(x,u),Math.max(l.x,l.u))&&
+       Math.max(Math.min(y,v),Math.min(l.y,l.v))<=Math.min(Math.max(y,v),Math.max(l.y,l.v)));
+     }))continue;
+     e.aLead=orig;e.fan={riser:x,landing:tx,lane:up,straight:false};e.fanPoints=pts;break bypass;
+    }
+   }
+  }
+  const pts=e.fanPoints;
+  if(pts)for(let i=1;i<pts.length;i++){
+   const [x,y]=pts[i],[u,v]=pts[i-1];chosen.push({x,y,u,v});
   }
  }
  // Moving a riser into a side bay can reverse the order of the switch
@@ -938,7 +1005,12 @@ function alignSwitchFan(edges,nodes,boxes){
   const group=edges.filter(e=>e.b===id&&lan(e)&&e.bLead?.side==='bottom'&&e.fanPoints&&e.fan);
   if(group.length<2)continue;
   const rows=group.map(e=>({e,x:e.fan.riser,tx:e.bLead.p[0]})).sort((a,b)=>a.x-b.x);
-  if(!rows.some((c,i)=>i&&rows[i-1].tx>c.tx))continue;
+  const inverted=rows.some((c,i)=>i&&rows[i-1].tx>c.tx);
+  // Two risers may land in the right order but cross each other twice
+  // when both enter from the same side on inverted horizontal lanes.
+  const nested=rows.some(({x,tx,e},i)=>rows.slice(0,i).some(r=>
+    r.x>tx&&x>tx&&r.e.fan.lane<=e.fan.lane||x<r.tx&&r.x<r.tx&&r.e.fan.lane>=e.fan.lane));
+  if(!inverted&&!nested)continue;
   const ports=rows.map(r=>r.tx).sort(sort);
   if(rows.some((r,i)=>r.e.fan.straight&&r.x!==ports[i]))continue;
   rows.forEach((r,i)=>r.dest=ports[i]);
@@ -978,7 +1050,9 @@ function connect(g,edge,nodes,find){
  }
  const broken=!paths.length;
  if(broken)for(const t of [u,v])if(t){
-  paths.push([t.p,t.q]);endSymbol(g,t,edge.id,layer,filtered);
+   const tip=filtered&&edge.kind==='rtu'&&Math.hypot(t.q[0]-t.p[0],t.q[1]-t.p[1])>=8?
+    {...t,q:t.p.map((v,i)=>v+Math.sign(t.q[i]-v)*5)}:t;
+   paths.push([tip.p,tip.q]);endSymbol(g,tip,edge.id,layer,filtered);
  }
  const reason=filtered?'Вне вида':edge.reason==='missingIfm'?'Нет IFM':edge.reason==='ambiguous'?'Выбор GW':
   edge.reason==='invalidGateway'?'Шлюз не назначен':open&&b?.kind==='avr'&&b.status==='missing'?'АВР не выбран':open?'Нет точки':broken?(edge.needsBay?'Нет свободного отсека':'Нет свободного пути'):edge.logicalOnly?'Логика АВР':unplaced?'Без места':proposed?'Проект':'Назначено';

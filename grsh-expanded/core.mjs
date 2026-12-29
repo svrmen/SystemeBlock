@@ -1299,7 +1299,9 @@ export function separateAvrPlan(p){
 }
 // Existing legacy projects retain the section-wide fallback unless explicitly changed.
 const localIfmOnly=p=>!(p.settings.smartRemoteIfm??(p.settings.smartRtuMode!=='column'));
-const railCapacityFor=p=>p.settings.smartPanel&&p.settings.smartRtuMode==='column'?
+// A 12-IFM jumper group is not a DIN rail. Both routing policies use the
+// physical width, gaps between groups and the configured reserve.
+const railCapacityFor=p=>p.settings.smartPanel?
  ifmRailCapacity(p.settings.smartReservePct??20):ifmLayout.groupCapacity;
 const ifmSpaceError='В колонне не остаётся 3М для собственной рейки IFM. Освободите место или разрешите вынос IFM в настройках умного щита.';
 export function ifmPlacement(p,avrPanel=separateAvrPlan(p)){
@@ -1343,7 +1345,11 @@ export function ifmPlacement(p,avrPanel=separateAvrPlan(p)){
  }
  // In an IFM-only panel keep the right side clear for the gateway uplink.
  // Mixed panels need the left side for the dry contact fan.
- if(p.settings.smartRtuMode==='column')for(const row of rows){
+ // Keep the banks in one section facing the same way when a long bank
+ // replaces a remote group. Other legacy sections keep their original order.
+ const multiGroup=new Set(rows.filter(r=>r.devices.length>ifmLayout.groupCapacity).map(r=>r.c.section));
+ for(const row of rows){
+  if(p.settings.smartRtuMode!=='column'&&!multiGroup.has(row.c.section))continue;
   const middle=row.devices.some(d=>d.slot>row.slot);
   if(row.devices.every(d=>d.columnId===row.c.id)&&row.devices.some(d=>d.slot<row.slot)&&
     (middle||!columnDevices(p,row.c).some(d=>isModular(d)||d.frame==='SD'||d.motor||d.smartTuWired)))
@@ -1907,7 +1913,7 @@ export function bom(p,kind){
  }
  for(const {c} of g.communications.rows){
   add('',c.id+' · плата 600 × 150 мм для оборудования связи',1,'шт','Blokset.SB config · 3М');
-  add('',c.id+' · отдельная DIN-рейка для оборудования связи',1,'шт','IFM Modbus · на одной рейке до 12 модулей');
+  add('',c.id+' · отдельная DIN-рейка для оборудования связи',1,'шт','IFM Modbus · до '+ifmLayout.groupCapacity+' модулей в группе, на рейке возможны несколько групп');
  }
  const by=new Map(),routePackages=new Map(g.routes.map(r=>[r.id,r.b]));
  for(const b of g.solids.filter(s=>s.category==='copper')){
