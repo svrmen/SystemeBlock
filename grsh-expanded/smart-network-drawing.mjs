@@ -1204,6 +1204,91 @@ function discreteRegister(g,drawing,network){
  g.width=start+colCount*(W+gap)+22;
 }
 
+// A station and its IFM bank can share a rail. Plan both EtherCAT ends
+// together, after grid refinement. A single wire cannot always get clear
+// without the other wire moving up first. Keep each jack and vertical trunk.
+export function alignStationApproaches(paths,nodes,boxes,bounds){
+ const active=paths.filter(w=>!w.open&&!w.locked&&w.segments?.length===1);
+ const bridges=active.filter(w=>w.kind==='rtu'&&w.jumper);
+ if(!bridges.length)return;
+ const groups=new Map();
+ for(const w of active)if(w.kind==='ethercat')for(const reverse of [false,true]){
+  const id=reverse?w.to:w.from,io=nodes.get(id);
+  if(io?.kind!=='io'||!io.card)continue;
+  const pts=reverse?w.points.slice().reverse():w.points;
+  if(pts.length<4)continue;
+  const [x,y]=pts[0];
+  if(pts[1][0]!==x||pts[1][1]>=y||Math.abs(y-io.bbox.y)>1)continue;
+  // Skip small jogs in the strip above the modules until the first long
+  // vertical trunk. Never cut through another enclosure or a remote end.
+  let j=2;
+  while(j+3<pts.length&&Math.abs(pts[j+1][1]-y)<42&&pts[j+1][1]<y)j+=2;
+  const end=pts[j],next=pts[j+1];
+  if(!next||end[0]!==next[0]||Math.abs(end[0]-x)<45||Math.abs(next[1]-y)<42)continue;
+  const lo=Math.min(x,end[0]),hi=Math.max(x,end[0]);
+  const jumps=bridges.filter(b=>b.panelId===io.panelId&&Math.abs(b.points[0][1]-y)<10&&
+   b.points.some(([u])=>u>lo&&u<hi));
+  if(!jumps.length)continue;
+  const top=Math.min(...jumps.flatMap(b=>b.points.map(p=>p[1])));
+  if(!groups.has(id))groups.set(id,[]);
+  groups.get(id).push({w,reverse,x,y,j,top,side:Math.sign(x-end[0]),io});
+ }
+ const run=w=>({kind:w.kind||w.port,lines:(w.segments||[w.points]).flatMap(spansOf)});
+ for(const group of groups.values()){
+  if(group.length>2||!group.some(a=>a.j>2||(a.reverse?a.w.points.at(-2):a.w.points[1])[1]>a.top-4))continue;
+  const {io,side}=group[0],top=Math.min(...group.map(a=>a.top));
+  if(!group.every(a=>a.side===side))continue;
+  group.sort((a,b)=>side*(a.x-b.x));
+  // A local RTU lead sometimes occupies the only available second lane.
+  // Its elbow may shift a few mm without moving either terminal.
+  const tail=active.find(w=>w.kind==='rtu'&&!w.jumper&&w.panelId===io.panelId&&
+   nodes.get(w.from)?.kind==='ifm'&&nodes.get(w.to)?.kind==='gateway'&&
+   w.points.length===5&&Math.abs(w.points[0][1]-io.bbox.y)<10&&
+   w.points[0][0]===w.points[1][0]&&w.points[1][1]===w.points[2][1]&&w.points[2][0]===w.points[3][0]&&
+   w.points[1][1]<top&&w.points[1][1]>=top-14);
+  const own=new Set(group.map(a=>a.w));
+  const others=paths.filter(w=>!own.has(w)&&w!==tail).map(run);
+  const approach=(a,y)=>{
+   const p=a.reverse?a.w.points.slice().reverse():a.w.points;
+   const start=p[0],next=p[a.j+1],b=[start[0],y],c=[p[a.j][0],y];
+   if(y<bounds.t||y>=start[1]-4||(next[1]-y)*(next[1]-p[a.j][1])<=0||
+     !isClear(stub(start,b),b,boxes)||!isClear(b,c,boxes)||!isClear(c,next,boxes))return null;
+   return [start,b,c,next];
+  };
+  const old=group.map(a=>spansOf((a.reverse?a.w.points.slice().reverse():a.w.points).slice(0,a.j+2)));
+  search:for(const move of tail?[false,true]:[false]) laneChoice:for(const step of [6,5,4.5,4]){
+   const lane=group.map((a,i)=>approach(a,top-step*(i+1+(move?1:0))));
+   if(lane.some(p=>!p))continue;
+   const blocked=others.slice();
+   let extra=null;
+   if(tail){
+    if(move){
+     const [a,b,c,d,e]=tail.points,B=[b[0],top-step],C=[c[0],top-step];
+     if(!isClear(stub(a,B),B,boxes)||!isClear(B,C,boxes)||!isClear(C,d,boxes))continue;
+     extra=[a,B,C,d,e];
+     const t=conflicts(spansOf(extra),others,'rtu');
+     if(t.count||t.overlap||t.close)continue;
+    }
+    blocked.push(extra?{kind:'rtu',lines:spansOf(extra)}:run(tail));
+   }
+   for(const [i,p] of lane.entries()){
+    const lines=spansOf(p),after=conflicts(lines,blocked,'ethercat');
+    if(after.overlap||after.close||after.touch||after.same||after.count>conflicts(old[i],others,'ethercat').count||
+       conflicts(lines,blocked.filter(o=>o.kind==='rtu'),'ethercat').count)continue laneChoice;
+    blocked.push({kind:'ethercat',lines});
+   }
+   const replace=(w,p)=>{w.points=p;w.segments=[p]};
+   for(const [i,a] of group.entries()){
+    const p=a.reverse?a.w.points.slice().reverse():a.w.points;
+    const trial=[...lane[i],...p.slice(a.j+2)];
+    replace(a.w,a.reverse?trial.reverse():trial);
+   }
+   if(extra)replace(tail,extra);
+   break search;
+  }
+ }
+}
+
 export function drawSmartNetwork(g,network,{topY=74,topHeight=128,bottom=g.height-184}={}){
  const smart=g.smart;
  const drawing={paths:[],mountPaths:[],columns:[],discreteColumns:[],nodes:[],jacks:[],warnings:[],planningOnly:true,readyForWiring:false};
@@ -1289,7 +1374,9 @@ export function drawSmartNetwork(g,network,{topY=74,topHeight=128,bottom=g.heigh
  alignSwitchFan([...later],nodes,boxes);
  for(const edge of later)record(edge);
  const wires=[...drawing.paths,...drawing.mountPaths];
- clearWireCrossings([...(smart.paths||[]),...wires],bounds,[...boxes,...contactBoxes],panels);
+ const traces=[...(smart.paths||[]),...wires],obstacles=[...boxes,...contactBoxes];
+ clearWireCrossings(traces,bounds,obstacles,panels);
+ alignStationApproaches(traces,nodes,obstacles,bounds);
  for(const wire of wires)for(const pts of wire.segments){
   const first=g.shapes.length,dashed=wire.proposed||wire.open;
   for(let i=1;i<pts.length;i++)stroke(g,pts[i-1],pts[i],wire.layer,wire.id,dashed);

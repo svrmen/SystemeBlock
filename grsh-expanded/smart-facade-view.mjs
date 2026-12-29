@@ -127,8 +127,31 @@ function showTrace(paper,index,id){
  }
 }
 
+// At an IO slice the individual terminals may be closer than the white
+// casing of a route. Keep that casing out of the short parallel drops.
+function denseTerminals(paths){
+ const rows=new Map(),pitch=new Map();
+ for(const w of paths){
+  if(!w.bundle?.direct||!w.ioCardId||!w.linkId||w.open||w.points.length<3)continue;
+  const [x,y]=w.points.at(-1);
+  if(w.points.at(-2)[0]!==x)continue;
+  const row=w.ioCardId+'@'+y;
+  if(!rows.has(row))rows.set(row,[]);
+  rows.get(row).push({x,id:w.linkId});
+ }
+ for(const row of rows.values()){
+  row.sort((a,b)=>a.x-b.x);
+  for(let i=1;i<row.length;i++){
+   const a=row[i-1],b=row[i],gap=b.x-a.x;
+   if(gap>0&&gap<4)for(const p of [a,b])pitch.set(p.id,Math.min(pitch.get(p.id)??4,gap));
+  }
+ }
+ return pitch;
+}
+
 export function shapesSVG(g,selected,index){
  const esc=E;
+ const dense=denseTerminals(g.smart?.paths??[]);
  const core=g.shapes.map(s=>{
   if(['HIT','COLUMN_HIT','BUSHIT','SHEET_BORDER'].includes(s.layer))return '';
   const token=pure(s.layer),k=cat(token);
@@ -145,10 +168,13 @@ export function shapesSVG(g,selected,index){
    const d='M'+points+(path.closed?'Z':'');
    const dash=path.pitch?' stroke-dasharray="'+path.pitch*.6+' '+path.pitch*.4+'"':'';
    const hit=entry?' data-sf-wire="'+esc(key)+'" cursor="pointer"':'';
-   const gap=path.role==='route'&&path.halo!==0?'<path d="'+d+'" stroke="white" stroke-width="4" pointer-events="none"/>':'';
+   const pitch=path.role==='route'&&dense.get(key);
+   const halo=pitch?d.slice(0,d.lastIndexOf(' ')):d;
+   const gap=path.role==='route'&&path.halo!==0?'<path d="'+halo+'" stroke="white" stroke-width="4" pointer-events="none"/>':'';
+   const width=pitch?'min(var(--sf-trace-width,1.3px),max(.65px,calc(var(--sf-scale,1) * '+(pitch*.7).toFixed(3)+'px)))':'var(--sf-trace-width,1.3px)';
    return '<g '+base.replace('sf-line','sf-path')+hit+' fill="none" stroke-linejoin="round">'+
     (entry?'<title>'+esc(entry.contact)+'</title>':'')+gap+'<path d="'+d+'" stroke="var(--stroke)"'+dash+
-    ' stroke-linecap="round" stroke-width="var(--wire-width,var(--sf-trace-width,1.3px))" vector-effect="non-scaling-stroke"/>'+
+    ' stroke-linecap="round" stroke-width="var(--wire-width,'+width+')" vector-effect="non-scaling-stroke"/>'+
     (entry?'<path d="'+d+'" stroke="transparent" stroke-width="5" pointer-events="stroke"/>':'')+'</g>';
   }
   if(s.type==='line'&&(s.layer==='SMART_DI'||s.layer==='SMART_DO'||s.layer==='SMART_TCP')){
@@ -270,7 +296,11 @@ export function bindSmartFacade(root,p,model,{deviceDialog,change,structure=fals
    events?.abort();events=new AbortController();
    const key=structure?'structure':scope||'facade';
    if(!opts.cameras.has(key))opts.cameras.set(key,{});
-   viewport=drawingViewport(canvas,scene,opts.cameras.get(key),events.signal,true,{inset:40,onScale:scale=>{paper.style.setProperty('--sf-trace-width',Math.max(1,Math.min(1.6,scale*2.15))+'px');const b=root.querySelector('[data-sf-zoom="0"]');if(b)b.textContent=Math.round(100*scale)+'%';}});
+   viewport=drawingViewport(canvas,scene,opts.cameras.get(key),events.signal,true,{inset:40,onScale:scale=>{
+    paper.style.setProperty('--sf-scale',String(scale));
+    paper.style.setProperty('--sf-trace-width',Math.max(1,Math.min(1.6,scale*2.15))+'px');
+    const b=root.querySelector('[data-sf-zoom="0"]');if(b)b.textContent=Math.round(100*scale)+'%';
+   }});
   }
   detail.innerHTML=details(p,model,opts.id,scope,scene);
   const panelSummary=root.querySelector('[data-sf-mount-report]');const m=scene.smart?.mounting;if(panelSummary&&m){const visible=m.rails.filter(r=>!opts.scope||r.panelId===opts.scope);const pending=m.unplaced.filter(r=>!opts.scope||r.panelId===opts.scope);panelSummary.parentElement.querySelector('summary').textContent='Авторасстановка: '+visible.length+' реек, '+pending.length+' на проверку';panelSummary.innerHTML='<p>Реек предложено: '+visible.length+' · запас '+m.reservePct+'%. Это проверка габаритов, не монтажное согласование.</p>'+visible.map(r=>'<div>'+E(r.panelId)+' · '+E(r.type.toUpperCase())+' · '+r.slot+'М'+(r.sharedIfm?' · общая с IFM':'')+' · занято '+(r.totalOccupiedMM??r.occupiedMM)+' мм, запас '+r.reserveMM+' мм'+(r.clearanceMM?' · зазоры '+r.clearanceMM+' мм ('+[r.gapMM,r.clearance.left,r.clearance.right].filter(Boolean).join(' + ')+') · всего '+r.spanMM+' из '+r.railW+' мм':'')+(r.separateSupplySpace?' · БП и клеммы отдельно':'')+'</div>').join('')+(pending.length?'<p><b>Оставлено на проверку:</b></p>'+pending.map(x=>'<div>'+E(x.name)+' · '+E(x.reason)+'</div>').join(''):'');}
