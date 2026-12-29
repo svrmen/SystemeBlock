@@ -1,4 +1,4 @@
-import {cadPath} from './smart-cad-paths.mjs';
+import {cadPath,markCrossings} from './smart-cad-paths.mjs';
 import {paintSmartMotors} from './motor-plate-view.mjs';
 // Millimetres, top-down. Same physical solids as elevation(project, 'internal').
 // A signal badge describes a function. Its colour must never select a transport.
@@ -442,7 +442,10 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
    addCard(ctx,'ifm',key,box,[],{deviceId:b.deviceId,name:item?.tag||'IFM',physical:true,sourcePanelId:dev?.columnId,device:{...dev}});
    const assetAt=box.y+box.h/2+(IFM_FRONT.maxY+IFM_FRONT.minY)/2;
    g.shapes.push({type:'insert',name:SMART_IFM_BLOCK,layer:'SMART_IFM_BLOCK',x:box.x,y:assetAt,sx:1,sy:1,angle:0,id:key});
-   rect(box,'SMART_IFM_WEB',key);
+   // The mounting placeholder is 96 mm. Connect the web face at the same
+   // upper and lower edges as the actual IFM insert in the drawing.
+   const faceHeight=IFM_FRONT.maxY-IFM_FRONT.minY;
+   rect({...box,y:assetAt-IFM_FRONT.maxY,h:faceHeight},'SMART_IFM_WEB',key);
    for(const [j,l] of ['I','F','M'].entries())txt(box.x+1,box.y+12+j*16.5,box.w-2,l,11,'SMART_IFM_WEB',key);
    txt(box.x+.5,box.y+63,box.w-1,item?.index,10,'SMART_IFM_WEB',key);
    txt(box.x+.5,box.y+82,box.w-1,b.deviceId,7,'SMART_IFM_WEB',key);
@@ -810,6 +813,7 @@ export function smartFacadeDrawing(project,{panelIds,model,withNetwork=false,dir
   pending.length&&whole?'SMART_WARN':'SMART_MUTED');
  if(smart.network)drawSmartNetwork(g,smart.network,{top:74,topY:74,topHeight:128,bottom:END-6});
  for(const p of paths)drawPath(p);
+ markCrossings(g);
  if(outside.size){
   for(const c of cards)if(c.bbox?.y>BOTTOM&&['ifm','planned'].includes(c.kind))Object.assign(c,{physical:false,diagramOnly:true});
   mounting.rails=mounting.rails.filter(r=>r.y>=0);

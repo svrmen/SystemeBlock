@@ -247,6 +247,19 @@ export function sliceRoutes(list,{cards,main,width,input}){
  const free=Math.min(...cards.filter(c=>c.physical).map(({bbox:b})=>input?b.x-main:main+width-b.x-b.w));
  const pitch=Math.max(0,Math.min(5.5,(free-20)/Math.max(1,n-1)));
  const ascending=input?aroundIntermediateRail(items,placed,cards,main,width):null;
+ // When inputs arrive from both sides of one slice, reserve a clear
+ // approach to the EtherCAT head below the upper bank of DI wires.
+ const upper=new Map();
+ if(input)for(const [id,group] of groups){
+  const b=placed.get(id);
+  if(!b||group.length<3)continue;
+  const top=group.filter(item=>item.turnY<b.y);
+  if(!top.length||top.length===group.length)continue;
+  const bottom=Math.max(...top.map(t=>t.rowBottom),...cards.map(c=>c.bbox)
+   .filter(z=>z.y+z.h<=b.y&&z.x<b.x+b.w&&z.x+z.w>main).map(z=>z.y+z.h));
+  const step=Math.min(5.5,(b.y-bottom-28)/Math.max(1,top.length-1));
+  if(step>=3.8)top.forEach((item,i)=>upper.set(item,b.y-18-step*i));
+ }
  return items.map((item,index)=>{
   if(ascending?.has(item))return ascending.get(item);
   const e=item.edge,b=placed.get(e?.ioCardId),points=[[item.startX,item.startY],[item.startX,item.turnY]];
@@ -261,7 +274,8 @@ export function sliceRoutes(list,{cards,main,width,input}){
   // Keep the entire turn above the short RS-485 bridges on a shared rail.
   const shared=direction===1&&cards.some(c=>c.kind==='ifm'&&Math.abs(c.bbox.y-b.y)<10);
   const room=direction*(edge-item.turnY)-4;
-  const turn=edge-direction*(shared&&room>30?Math.min(room,29+rank*3.5):5+offset*12);
+  const turn=shared&&room>30?edge-Math.min(room,29+rank*3.5):
+   upper.get(item)??edge-direction*(5+offset*12);
   points.push([track,item.turnY],[track,turn],[landing,turn],[landing,edge]);
   return {item,points,bundle:{...bundle,track,turn,landing,direct:true}};
  });

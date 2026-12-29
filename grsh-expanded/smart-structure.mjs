@@ -1,4 +1,4 @@
-import {cadPath} from './smart-cad-paths.mjs';
+import {cadPath,markCrossings} from './smart-cad-paths.mjs';
 import {clearWireCrossings} from './smart-network-drawing.mjs';
 import {drawing} from './drawing.mjs';
 import {assignmentText,motorCommandGroups} from './smart-discrete.mjs';
@@ -453,6 +453,45 @@ export function smartStructureDrawing(network=null){
    p.points=route;other.points=adjusted;[p.v,other.v]=[other.v,p.v];break;
   }
  }
+ // A station above a modular row cannot drop straight down. Run the
+ // motor commands down the adjacent aisle and into the lower edge of
+ // the device cards, shortest span first. These are schematic anchors.
+ const groups=new Map();
+ for(const p of leads){
+  if(p.e.kind!=='do'||p.e.open||p.a.node.kind!=='io'||p.b?.node.kind!=='device'||
+     p.a.y!==row[1]||p.b.y!==row[2]||p.a.node.panelId!==p.b.node.panelId)continue;
+  const dir=Math.sign(xc(p.b)-xc(p.a));
+  if(!dir)continue;
+  const key=p.a.node.id+':'+dir;
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push(p);
+ }
+ for(const group of groups.values()){
+  if(group.length>5||!group.some(p=>leads.some(q=>q!==p&&!group.includes(q)&&touches(p.points,runsOf(q.points)))))continue;
+  const a=group[0].a,dir=Math.sign(xc(group[0].b)-xc(a)),edge=xc(a)+dir*a.w/2;
+  const free=leads.filter(q=>!group.includes(q)).flatMap(q=>runsOf(q.points));
+  group.sort((p,q)=>dir*(xc(p.b)-xc(q.b)));
+  // Keep the other terminals in place. Accept only a completely clear
+  // run for the whole group of commands on this side of the station.
+  const aisle=dir*(xc(group[0].b)-edge)-group[0].b.w/2;
+  const pins=group.map(p=>p.u).sort((u,v)=>dir*(v.x-u.x));
+  attempt:for(const gap of [26,31,21,aisle-9,aisle-5])for(const offset of [9,16,24]){
+   const booked=free.slice(),routes=[];
+   for(const [i,p] of group.entries()){
+    const x=edge+dir*(gap-i*5),y=row[2]+CH+offset+i*6;
+    if(y>=END_Y-5||dir*(x-edge)<5||dir*(xc(p.b)-x)<8)continue attempt;
+    const far=gap>34;
+    const u=far?pins[i]:{x:edge,y:a.y+12+i*9},v={x:xc(p.b),y:row[2]+CH};
+    if(far&&u.y!==a.y+CH)continue attempt;
+    const head=far?{x:u.x,y:u.y+12+i*7}:u;
+    const pts=clean([u,head,{x,y:head.y},{x,y},{x:v.x,y},v]);
+    if(!clear(pts)||touches(pts,booked))continue attempt;
+    booked.push(...runsOf(pts));routes.push(pts);
+   }
+   group.forEach((p,i)=>{p.points=routes[i]});
+   break attempt;
+  }
+ }
  const rf=[];
  for(const p of paths){
   const {a,b,e}=p;
@@ -555,6 +594,7 @@ export function smartStructureDrawing(network=null){
   if(i===2){g.circle(x+55,y,4,'SMART_WARN');text(x+63,y,14,'?',15,'SMART_WARN',false);}
   text(x+83,y,323,label,14,'SMART_TEXT',false);
  }
- text(LEFT,1091,W-LEFT-30,'Пересечение без точки — не соединение',14,'SMART_MUTED',false);
+ markCrossings(g);
+ text(LEFT,1091,W-LEFT-30,'Пересечение без точки показано мостиком. Линии не соединены.',14,'SMART_MUTED',false);
  return g;
 }

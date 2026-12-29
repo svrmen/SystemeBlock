@@ -520,6 +520,7 @@ function planBindings(edges,boxes,fixed){
 // so a long move between neighbouring coordinates cannot jump over a label.
 // A* costs favour few bends, independent traces and perpendicular crossings.
 function router(bounds,boxes,edges,existing,refine=false){
+ const detour=refine==='detour';
  const xs=[bounds.l,bounds.r],ys=[bounds.t,bounds.b];
  for(const o of boxes){xs.push(o.l,(o.l+o.r)/2,o.r);ys.push(o.t,(o.t+o.b)/2,o.b);}
  for(const e of edges)for(const t of [e.aLead,e.bLead])if(t){
@@ -542,7 +543,7 @@ function router(bounds,boxes,edges,existing,refine=false){
  const w=X.length,h=Y.length,N=w*h;
  const xi=new Map(X.map((v,i)=>[v,i])),yi=new Map(Y.map((v,i)=>[v,i]));
  // Oversized/invalid imports must not reserve unbounded browser memory.
- if(!N||N>1800000)return (a,b)=>isClear(a,b,boxes)&&(a[0]===b[0]||a[1]===b[1])?[a,b]:null;
+ if(!N||N>(detour?125000:1800000))return (a,b)=>isClear(a,b,boxes)&&(a[0]===b[0]||a[1]===b[1])?[a,b]:null;
  const dry=new Uint8Array(N);
  const solid=new Uint8Array(N),occ=new Uint8Array(N*2),cross=new Uint8Array(N);
  const dist=new Float64Array(2*N),tree=new Int32Array(2*N),stamp=new Uint32Array(2*N);
@@ -561,11 +562,13 @@ function router(bounds,boxes,edges,existing,refine=false){
    const vert=x===u,step=vert?w:1;
    const values=vert?X:Y,base=vert?xi.get(x):yi.get(y),coord=values[base];
    let low=base,high=base;
-   while(low&&coord-values[low-1]<5)low--;
-   while(high+1<values.length&&values[high+1]-coord<5)high++;
+   const spacing=detour?4:5;
+   while(low&&coord-values[low-1]<spacing)low--;
+   while(high+1<values.length&&values[high+1]-coord<spacing)high++;
    for(let j=Math.min(a,b);j<Math.max(a,b);j+=step){
     for(let q=low;q<=high;q++)occ[j+(vert?N:0)+(q-base)*(vert?1:w)]=1;
     cross[j]|=cord?(vert?10:5):(vert?2:1);
+    if(detour)cross[j+step]|=vert?2:1;
     if(isDry){
      dry[j]|=vert?2:1;
      dry[j+step]|=vert?2:1;
@@ -626,12 +629,14 @@ function router(bounds,boxes,edges,existing,refine=false){
     // Sharing even one short grid edge visually joins independent circuits.
     // Prefer a perpendicular crossing or a wider detour over that ambiguity.
     const cell=Math.min(k,to);
+    if(detour&&occ[cell+(vert?N:0)]&&k!==start&&to!==goal)return;
     const line=(cross[cell]&(vert?2:1))?5000+len*80:
      occ[cell+(vert?N:0)]?(refine==='lane'?1000+len*14:binding?len*80+1200:len*9+20):0;
     // A transverse feeder is cheap to draw individually but turns an
     // adjacent 20-DI bundle into a lattice. Route transit buses around
     // the whole fan before considering an unavoidable crossing.
-    const crossing=refine?(cross[to]&(vert?1:2)?(dry[to]?1800:950):0):
+    const crossing=detour?(cross[to]&(vert?1:2)?2400:0):
+     refine?(cross[to]&(vert?1:2)?(dry[to]?1800:950):0):
      (dry[to]&(vert?1:2))?510:
      (cross[to]&(vert?1:2))?(binding?405:upstream&&Y[Math.floor(to/w)]<300?1450:
        (ethercat||interpanel)&&(cross[to]&(vert?4:8))?175:20):0;
@@ -700,7 +705,8 @@ function routeGrid(entry,others,bounds,boxes,refinement=true){
  // Crop only the search grid. Evaluate the result against the complete scene.
  const xs=pts.map(v=>v[0]),ys=pts.map(v=>v[1]);
  const l=Math.max(bounds.l,Math.min(...xs)-520),r=Math.min(bounds.r,Math.max(...xs)+520);
- const t=Math.max(bounds.t,Math.min(...ys)-155),b=Math.min(bounds.b,Math.max(...ys)+245);
+ const detour=refinement==='detour';
+ const t=Math.max(bounds.t,Math.min(...ys)-(detour?320:155)),b=Math.min(bounds.b,Math.max(...ys)+(detour?355:245));
  if([start,end].some(([x,y])=>x<l||x>r||y<t||y>b))return;
  const blocks=boxes.filter(o=>o.l<=r&&o.r>=l&&o.t<=b&&o.b>=t);
  const fixed=[];
@@ -815,11 +821,21 @@ export function clearWireCrossings(paths,bounds,boxes,panels=null){
    const other=othersFor(e),before=conflicts(e.lines,other,e.kind);
    if(!before.rank||before.count<minCross)continue;
    const wire=e.wire;
+   if(mode==='detour'&&(wire.fan?.straight||e.kind==='ulp'||wire.bundle?.ascending))continue;
    if(wire.fan?.straight&&!other.some(v=>v.wire.fan?.straight&&v.kind===e.kind))continue;
    const trial=routeGrid(e,other,bounds,boxes,mode);
    if(!trial)continue;
    const lines=spansOf(trial),after=conflicts(lines,other,e.kind);
    if(after.overlap||after.touch>before.touch||after.count>before.count||after.same>before.same||after.rank>=before.rank||after.close>before.close)continue;
+   if(mode==='detour'){
+    const saved=before.count-after.count;
+    if(saved<=0||trial.length>e.points.length+Math.min(4,2*saved)||
+       lengthOf(lines)>lengthOf(e.lines)+Math.min(950,300+saved*155))continue;
+    const b=panels?.get(wire.panelId)?.bbox;
+    if(b&&wire.bundle?.direct&&trial.some(([x])=>x<b.x||x>b.x+b.w))continue;
+    // A long route may not circle back through its reserved upper riser.
+    if(lines.some((z,i)=>conflicts([z],[{lines:lines.slice(i+2)}],e.kind).rank))continue;
+   }
    if(lengthOf(lines)>lengthOf(e.lines)*1.45+Math.min(1350,400+100*(before.count-after.count)))continue;
    apply(e,trial);
    if(wire.fan){
@@ -834,6 +850,49 @@ export function clearWireCrossings(paths,bounds,boxes,panels=null){
  // Once neighbouring traces settle, a small second pass can reroute a bus
  // around an entire bank while retaining clearance around the new run.
  if(panels)refine('lane',5,3);
+ // A shelf can move as one piece without moving the terminals. In
+ // particular an EtherCAT shelf leaving the PLC should pass above
+ // the switch fan, not cut through each riser on the way to its bay.
+ for(const e of all){
+  const w=e.wire;
+  if(w.open||w.locked||w.jumper||w.bundle?.paired||w.bundle?.ascending||e.kind==='ulp'||e.points.length<4)continue;
+  const other=othersFor(e);
+  let before=conflicts(e.lines,other,e.kind);
+  if(!before.count)continue;
+  for(let i=1;i<e.lines.length-1&&before.count;i++){
+   const h=e.lines[i].h,k=h?1:0,z=e.lines[i],p=e.points;
+   if(!h&&w.fan?.bayKind&&z.l===w.fan.riser||!conflicts([z],other,e.kind).count&&!(w.fan&&h))continue;
+   const a=p[i-1],b=p[i],c=p[i+1],d=p[i+2];
+   if(a[k]===b[k]||c[k]===d[k])continue;
+   const owner=panels?.get(w.panelId)?.bbox;
+   const min=h?bounds.t:w.bundle?.direct&&owner?owner.x+5:bounds.l;
+   const max=h?bounds.b:w.bundle?.direct&&owner?rx(owner)-5:bounds.r;
+   const start=b[k],near=[a[k],d[k]];
+   for(const obj of other)for(const l of obj.lines){
+    if(h===l.h)continue;
+    if(h?l.l>=z.l&&l.l<=z.r:l.t>=z.t&&l.t<=z.b)near.push(h?l.t:l.l,h?l.b:l.r);
+   }
+   const offsets=uniq(near.flatMap(v=>[v-10,v+10,v-5,v+5])).filter(v=>v>=min&&v<=max&&
+    Math.abs(start-v)<430&&(v-a[k])*(start-a[k])>0&&(v-d[k])*(start-d[k])>0).sort((a,b)=>Math.abs(a-start)-Math.abs(b-start));
+   let best=null,score=before.rank;
+   for(const v of offsets.slice(0,40)){
+    const B=b.slice(),C=c.slice();B[k]=C[k]=v;
+    if(!isClear(i===1?stub(a,B):a,B,boxes)||!isClear(B,C,boxes)||!isClear(C,i+2===p.length-1?stub(d,C):d,boxes))continue;
+    const trial=p.slice();trial[i]=B;trial[i+1]=C;
+    const lines=spansOf(trial),after=conflicts(lines,other,e.kind);
+    if(after.count>=before.count||after.rank>=score||after.overlap||after.touch||after.close>before.close||after.same>before.same||
+       lengthOf(lines)>lengthOf(e.lines)+300||lines.some((l,j)=>conflicts([l],[{lines:lines.slice(j+2)}],e.kind).rank))continue;
+    best={trial,after};score=after.rank;if(!score)break;
+   }
+   if(!best)continue;
+   apply(e,best.trial);before=best.after;
+   if(!h&&w.bundle?.direct)w.bundle.track=e.points[i][0];
+   if(w.fan&&h&&(i===1&&e.kind==='ethercat'||i===e.lines.length-2&&e.kind==='tcp'))w.fan.lane=e.points[i][1];
+  }
+ }
+ // Look around a whole comb of parallel lines. Keep the assigned side bay
+ // and reject a distant or needlessly convoluted route for a single crossing.
+ refine('detour',8,1);
 }
 function endSymbol(g,t,id,layer,continuation){
  const [x,y]=t.q;
@@ -1380,7 +1439,11 @@ export function drawSmartNetwork(g,network,{topY=74,topHeight=128,bottom=g.heigh
  for(const wire of wires)for(const pts of wire.segments){
   const first=g.shapes.length,dashed=wire.proposed||wire.open;
   for(let i=1;i<pts.length;i++)stroke(g,pts[i-1],pts[i],wire.layer,wire.id,dashed);
-  cadPath(g,first,pts,{pitch:dashed?27:0});
+  const adjacent=wire.kind==='rtu'&&!wire.open&&nodes.get(wire.from)?.kind==='ifm'&&nodes.get(wire.to)?.kind==='ifm'&&
+   pts.length===4&&pts[0][1]===pts.at(-1)[1]&&Math.abs(pts[0][0]-pts.at(-1)[0])<38;
+  const length=adjacent?lengthOf(spansOf(pts)):0;
+  cadPath(g,first,pts,{pitch:dashed?(adjacent?length/4:27):0});
+  if(adjacent&&g.shapes[first]?.cadPolyline)g.shapes[first].cadPolyline.ifmLink=true;
  }
  drawing.nodes=[...nodes.values()].filter(n=>!n.offView).map(n=>({id:n.id,kind:n.kind,label:n.title,
   cardId:n.card?.id??null,panelId:n.panelId,bbox:n.bbox?{...n.bbox}:null,logical:n.logical,status:n.status}));

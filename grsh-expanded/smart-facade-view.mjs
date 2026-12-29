@@ -1,4 +1,5 @@
 import {escape as E} from './drawing.mjs';
+import {routeVertices} from './smart-cad-paths.mjs';
 import {smartFacadeDrawing} from './smart-facade.mjs';
 import {links} from './smart-panel.mjs';
 import {discreteIndex,assignmentText} from './smart-discrete.mjs';
@@ -39,7 +40,7 @@ export function smartFacadeHtml(p,model,structure=false){
  return `<section class="sf-root" aria-label="Фасад автоматики"><div class="sf-hero"><div><div class="sf-kicker">НКУ / ВТОРИЧНЫЕ ЦЕПИ</div><h2>${structure?'Структурная схема':'Компоновка автоматики'}</h2><p>${structure?'Верхний уровень, связь и аппараты на одной схеме. Панели идут в порядке компоновки.':'Внутренний вид щита с аппаратами и связями. Выберите аппарат, IFM или шлюз, чтобы проследить связи и проверить загрузку портов.'}</p></div><div class="sf-header-count"><span>ФИЗИЧЕСКИЕ ПАНЕЛИ</span><strong>${cabinets.length}</strong></div></div>
  <div class="sf-control"><label ${structure?'hidden':''}>Панель <select data-sf-scope><option value="">Весь ряд</option>${cabinets.map(q=>`<option value="${E(q.id)}"${q.id===opts.scope?' selected':''}>${E(position(q))}</option>`).join('')}</select></label><label class="sf-optional"><input type="checkbox" data-sf-hmi ${p.settings.smartHmi===true?'checked':''}> Экран оператора</label><div class="sf-zoom" aria-label="Масштаб"><button type="button" data-sf-zoom="-25" aria-label="Уменьшить">−</button><button type="button" data-sf-zoom="0" title="Сбросить масштаб">100%</button><button type="button" data-sf-zoom="25" aria-label="Увеличить">+</button><button type="button" data-sf-fit title="Вписать фасад в окно">Вписать</button><button type="button" data-sf-width title="Фасад на всю ширину холста">По ширине</button><button type="button" data-sf-clear title="Снять выделение сигналов">Все линии</button><button type="button" data-sf-expand aria-pressed="false">Развернуть</button></div></div>
  <div class="sf-legend" aria-label="Цвета протоколов и фильтры">${channelHTML()}</div>
- <div class="sf-wire-key" aria-label="Статус линий"><span><i></i>Назначено в проекте</span><span><i class="dashed"></i>Проектная связь</span><span><i class="open"></i>Связь не назначена</span><span class="sf-no-junction">Пересечение без точки — не соединение</span></div>
+ <div class="sf-wire-key" aria-label="Статус линий"><span><i></i>Назначено в проекте</span><span><i class="dashed"></i>Проектная связь</span><span><i class="open"></i>Связь не назначена</span><span class="sf-no-junction">Мостик — пересечение без соединения</span></div>
  <div class="sf-body"><div class="sf-canvas" tabindex="0" aria-label="Чертёж. Колесо — масштаб, левая или средняя кнопка — перемещение"><div class="sf-paper zoom-drawing"></div></div><aside class="sf-detail" aria-live="polite"></aside></div>
  <details class="sf-mount-report" ${structure?'hidden':''}><summary>Авторасстановка оборудования</summary><div data-sf-mount-report></div></details><details class="sf-mount-report"><summary>Проверка сети</summary><div data-sf-net-report></div></details><div class="sf-footer">Тяните лист левой кнопкой или зажатым колесом · Колесо — масштаб · Щелчок — показать связи. Цвет обозначает тип связи. Схема функциональная.</div></section>`;
 }
@@ -149,9 +150,51 @@ function denseTerminals(paths){
  return pitch;
 }
 
+// A physical neighbour can be on another serial line. Explain that
+// boundary on demand, without inventing a cable or a port number.
+function ifmBoundaries(network){
+ const notes=new Map(),rows=new Map();
+ for(const n of network?.nodes??[]){
+  if(n.kind!=='ifm'||!n.placed||!n.segmentId||!Number.isInteger(n.railIndex))continue;
+  const key=JSON.stringify([n.panelId,n.railSlot]);
+  if(!rows.has(key))rows.set(key,new Map());
+  rows.get(key).set(n.railIndex,n);
+ }
+ for(const row of rows.values())for(const [i,a] of row){
+  const b=row.get(i+1);if(!b)continue;
+  const direct=network.links.find(e=>e.kind==='rtu'&&!e.open&&
+   ((e.from===a.id&&e.to===b.id)||(e.from===b.id&&e.to===a.id)));
+  if(direct?.jumper)continue;
+  const reason=a.segmentId!==b.segmentId?'разные линии RS‑485':
+   direct?'связь RS‑485 без перемычки питания':'нет прямой перемычки';
+  const msg='IFM '+(i+1)+' и '+(i+2)+' — '+reason;
+  for(const n of [a,b])for(const key of [n.id,n.cardId])if(key)notes.set(key,[notes.get(key),msg].filter(Boolean).join('. '));
+ }
+ return notes;
+}
+// Centre gaps on the straight sections of a projected lead. A dash must
+// never swallow a terminal, a bend or the approaches to a line jump.
+function routeDashes(path,vertices){
+ if(!path.pitch)return '';
+ if(path.role!=='route')return ' stroke-dasharray="'+path.pitch*.6+' '+path.pitch*.4+'"';
+ const pattern=[];
+ let painted=0;
+ for(let i=1;i<vertices.length;i++){
+  const [x,y,b]=vertices[i-1],[u,v]=vertices[i],len=Math.hypot(x-u,y-v);
+  if(b){painted+=len*(1+b*b)*Math.atan(Math.abs(b))/Math.abs(b);continue}
+  if(path.ifmLink&&x===u||!path.ifmLink&&len<path.pitch*.72){painted+=len;continue}
+  const n=Math.min(160,Math.max(1,Math.round(len/path.pitch)));
+  const step=len/n,gap=step*(path.ifmLink?.18:.34),half=(step-gap)/2;
+  for(let j=0;j<n;j++){pattern.push(painted+half,gap);painted=half}
+ }
+ if(!pattern.length)return '';
+ pattern.push(painted+1,0);
+ return ' stroke-dasharray="'+pattern.map(n=>Number(n.toFixed(4))).join(' ')+'"';
+}
 export function shapesSVG(g,selected,index){
  const esc=E;
  const dense=denseTerminals(g.smart?.paths??[]);
+ const arches=[];
  const core=g.shapes.map(s=>{
   if(['HIT','COLUMN_HIT','BUSHIT','SHEET_BORDER'].includes(s.layer))return '';
   const token=pure(s.layer),k=cat(token);
@@ -164,14 +207,27 @@ export function shapesSVG(g,selected,index){
    const path=s.cadPolyline;
    if(!path)return '';
    const key=s.signalId??s.id,entry=path.role==='route'&&index.links.get(key);
-   const points=path.points.map(([x,y])=>pv(x)+','+pv(y)).join(' ');
+   const jumps=[],vertices=routeVertices(path);
+   const points=vertices.map(([x,y],i,vs)=>{
+    const end=pv(x)+','+pv(y),prev=i&&vs[i-1],b=prev?.[2];
+    if(!b)return (i&&path.bridges?'L':'')+end;
+    const r=Math.hypot(x-prev[0],y-prev[1])*(1+b*b)/(4*Math.abs(b));
+    const arc='A'+r+','+r+' 0 0 '+(b>0?0:1)+' '+end;
+    jumps.push('M'+prev[0]+','+prev[1]+' '+arc);
+    return arc;
+   }).join(' ');
    const d='M'+points+(path.closed?'Z':'');
-   const dash=path.pitch?' stroke-dasharray="'+path.pitch*.6+' '+path.pitch*.4+'"':'';
+   const dash=routeDashes(path,vertices);
    const hit=entry?' data-sf-wire="'+esc(key)+'" cursor="pointer"':'';
    const pitch=path.role==='route'&&dense.get(key);
    const halo=pitch?d.slice(0,d.lastIndexOf(' ')):d;
    const gap=path.role==='route'&&path.halo!==0?'<path d="'+halo+'" stroke="white" stroke-width="4" pointer-events="none"/>':'';
    const width=pitch?'min(var(--sf-trace-width,1.3px),max(.65px,calc(var(--sf-scale,1) * '+(pitch*.7).toFixed(3)+'px)))':'var(--sf-trace-width,1.3px)';
+   if(jumps.length){
+    const arc=jumps.join(' ');
+    arches.push('<g '+base.replace('sf-line','sf-path')+hit+' pointer-events="none" fill="none" aria-hidden="true">'+
+     '<path d="'+arc+'" stroke="white" stroke-width="2.6"/><path d="'+arc+'" stroke="var(--stroke)" stroke-width="var(--wire-width,'+width+')" vector-effect="non-scaling-stroke"/></g>');
+   }
    return '<g '+base.replace('sf-line','sf-path')+hit+' fill="none" stroke-linejoin="round">'+
     (entry?'<title>'+esc(entry.contact)+'</title>':'')+gap+'<path d="'+d+'" stroke="var(--stroke)"'+dash+
     ' stroke-linecap="round" stroke-width="var(--wire-width,'+width+')" vector-effect="non-scaling-stroke"/>'+
@@ -190,16 +246,17 @@ export function shapesSVG(g,selected,index){
   }
   return '';
  }).join('');
+ const info=ifmBoundaries(g.smart?.network);
  const cards=(g.smart?.cards??[]).flatMap(c=>{
   const b=c.bbox??c.bounds??c;const id=c.id??c.deviceId;if(!id||![b.x,b.y,b.w,b.h].every(Number.isFinite)||b.w<=0||b.h<=0)return [];
-  return `<rect tabindex="0" role="button" aria-label="${esc(c.title??c.name??c.position??id)}" data-sf-focus="${esc(id)}" class="sf-hit${id===selected?' selected':''}" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" vector-effect="non-scaling-stroke"><title>${esc([c.name??c.title??c.position??id,...(Array.isArray(c.signals)?c.signals:[]),c.panelId].filter(Boolean).join(' · '))}</title></rect>`;
+  return `<rect tabindex="0" role="button" aria-label="${esc(c.title??c.name??c.position??id)}" data-sf-focus="${esc(id)}" class="sf-hit${id===selected?' selected':''}" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" vector-effect="non-scaling-stroke"><title>${esc([c.name??c.title??c.position??id,...(Array.isArray(c.signals)?c.signals:[]),c.panelId,info.get(id)].filter(Boolean).join(' · '))}</title></rect>`;
  }).join('');
  const contacts=(g.smart.contacts??[]).map(c=>{
   const b=c.bbox,name=[g.objectLabels?.get(c.deviceId),({dk:'ДК',sk:'СК',mx:'MX'})[c.key],c.ref].filter(Boolean).join(' · ');
   return '<rect data-sf-contact="'+esc(c.deviceId)+'" class="sf-hit" x="'+pv(b.x)+'" y="'+pv(b.y)+'" width="'+pv(b.w)+'" height="'+pv(b.h)+'" vector-effect="non-scaling-stroke"><title>'+esc(name)+'</title></rect>';
  }).join('');
  const width=Math.max(1,pv(g.width,1)),height=Math.max(1,pv(g.height,1));
- return `<svg role="group" aria-label="Чертёж умного щита" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${core}${cards}${contacts}</svg>`;
+ return `<svg role="group" aria-label="Чертёж умного щита" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${core}${arches.join('')}${cards}${contacts}</svg>`;
 }
 function details(p,m,id,scope,scene){
  const card=id?(scene?.smart?.cards??[]).find(c=>(c.id??c.deviceId)===id):null;
@@ -238,7 +295,7 @@ function details(p,m,id,scope,scene){
  if(endpoint?.kind==='ifm'){
   const key=endpoint.deviceId,dev=p.devices.find(d=>d.id===key),r=graph.byDevice[key];
   return '<h3>'+E(endpoint.label)+'</h3><p>'+E(position(panel))+'</p>'+jump(key,dev?.name??key)+
-   '<p class="sf-route">'+E([r?.crossPanel?'IFM в другой колонне':'',r?.gatewayLabel||'Нет назначения',r?.port?'P'+r.port:''].filter(Boolean).join(' · '))+'</p>';
+   '<p class="sf-route">'+E([r?.crossPanel?'IFM в другой колонне':'',r?.gatewayLabel||'Нет назначения',r?.port?'P'+r.port:'',ifmBoundaries(graph).get(endpoint.id)].filter(Boolean).join(' · '))+'</p>';
  }
  if(card?.kind==='pm'&&card.meter){
   const pm=card.meter,sm=scene.smart;
