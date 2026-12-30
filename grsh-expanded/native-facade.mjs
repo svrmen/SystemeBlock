@@ -8,7 +8,7 @@ import {cabinetProjection,drawInlineKM} from './layout-drawing.mjs';
 import {avrControllerName,drawing} from './drawing.mjs';
 import {moduleRule} from './catalog.mjs';
 import {DIN_WIDTH,isModular,modularSpan} from './modular.mjs';
-import {sharedIncomerLayout,ifmOffset,ifmLayout} from './layout-rules.mjs';
+import {sharedIncomerLayout,ifmLayout} from './layout-rules.mjs';
 import {ccbGroupPose,ccbIncomerDoorColumns} from './ccb-inputs.mjs';
 import {IFM_FRONT,SMART_IFM_BLOCK,planSmartMounting} from './smart-mounting.mjs';
 import {signalSchedule} from './smart-panel.mjs';
@@ -648,6 +648,7 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false,includ
   const gateways=includeGateways&&project.settings.smartPanel?
    planSmartMounting(project,model,signalSchedule(project,model.communications)).items.filter(a=>a.type==='gw'):[];
   const racks=model.communications.rows.slice();
+  const ifmLeft=new Map(geometry.solids.filter(b=>b.category==='ifm').map(b=>[b.deviceId,b.x-b.w/2]));
   for(const a of gateways)if(!racks.some(r=>r.c.id===a.panelId&&r.slot===a.railSlot))
    racks.push({c:project.columns.find(c=>c.id===a.panelId),slot:a.railSlot,devices:[]});
   for(const {c,slot,devices} of racks){
@@ -656,7 +657,7 @@ export function nativeFacadeDrawing(project,{showAutomationInternal=false,includ
    const first=g.shapes.length;
    addBlock(g,'MP_Mf_3M',x,y,{layer:'NKU_AVR_INTERNAL'});
    dinRail(g,x+84,y+75);
-   devices.forEach((d,i)=>addBlock(g,SMART_IFM_BLOCK,x+84+ifmOffset(i),y+75+(IFM_FRONT.maxY+IFM_FRONT.minY)/2,{layer:'SMART_IFM_BLOCK'}));
+   devices.forEach(d=>addBlock(g,SMART_IFM_BLOCK,left+ifmLeft.get(d.id),y+75+(IFM_FRONT.maxY+IFM_FRONT.minY)/2,{layer:'SMART_IFM_BLOCK'}));
    for(const a of gateways.filter(a=>a.panelId===c.id&&a.railSlot===slot)){
     const ref=['GW0101','GW0102'].includes(a.code)?a.code:'100';
     addBlock(g,'NKU_SystemeGate_'+ref,left+a.x,bottom-a.y,{layer:'NKU_GATE'});

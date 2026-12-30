@@ -14,7 +14,8 @@ import {ccbControlPlan} from './smart-remote.mjs';
 import {IO200,ioEnvelope,ioRailWidth} from './smart-io-selection.mjs';
 import * as motorCatalogue from './references.mjs';
 import {modularContactSpan,modularContactBodies,maximumSignalProfile} from './smart-modular.mjs';
-import {hasIfmSelection,remapSmartExtras,smartEquipmentRows,validateSmartProject,usesSmartBscm} from './smart-panel.mjs';
+import {hasIfmSelection,remapSmartExtras,smartEquipmentRows,validateSmartProject,usesSmartBscm,signalSchedule} from './smart-panel.mjs';
+import {planSmartNetwork} from './smart-network.mjs';
 import {article,accessoryRows,breakingCapacity} from './references.mjs';
 import {transformerBreaker,transformerData} from './power-source.mjs';
 import {logicIn,releaseIn,FAMILIES,moduleRule,deviceSize,deviceIssues,deviceTripTypes,selectBus,busLabel,busOptions,mountLabel,supportsIfm,supportsIfmTelemetry,ccbLevels} from './catalog.mjs';
@@ -1357,6 +1358,35 @@ export function ifmPlacement(p,avrPanel=separateAvrPlan(p)){
  }
  return {rows,unplaced};
 }
+// Routing uses the order on the rail, independently of X. Only after routing
+// can we place the visual gaps and split the supply rows at the same joints.
+function groupIfmRows(p,placement,{supplies=false}={}){
+ const {width,groupCapacity}=ifmLayout;
+ const assigned=new Map(),jumpers=new Map();
+ // A compact rail has no spare gap to position. Only the BOM needs its
+ // segment boundaries. Avoid routing twice on ordinary cabinet projections.
+ if(p.settings.smartPanel&&placement.rows.some(r=>r.devices.length>(supplies?1:groupCapacity))){
+  const net=planSmartNetwork(p,signalSchedule(p,placement));
+  for(const n of net.nodes)if(n.kind==='ifm'&&n.segmentId)assigned.set(n.deviceId,n.id);
+  for(const e of net.links)if(e.jumper)jumpers.set(e.from,e.to);
+ }
+ return placement.rows.map(row=>{
+  const groups=[],bank=[];
+  for(const [i,d] of row.devices.entries()){
+   const prev=assigned.get(row.devices[i-1]?.id),next=assigned.get(d.id);
+   // Unassigned spans retain the mechanical limit without inventing links.
+   const together=(!prev&&!next)||(prev&&next&&jumpers.get(prev)===next);
+   if(!i||!together||groups.at(-1).length>=groupCapacity)groups.push([]);
+   groups.at(-1).push(d.id);
+   bank.push(groups.length-1);
+  }
+  // Redistribute only the existing mechanical allowance. Expanding a short
+  // rail can evict IO200 or a gateway already mounted at the right end.
+  const last=row.devices.length-1,space=ifmOffset(last)-last*width;
+  const offsets=bank.map((group,i)=>i*width+Math.round(space*group/Math.max(1,groups.length-1)));
+  return {...row,supplyGroups:groups,offsets};
+ });
+}
 // Shared solid records: millimetres, X width, Y height, Z depth. No screen exaggeration of copper.
 export function buildGeometry(p,{diagramOverflow=false}={}){
  const routing=planRisers(p),solids=[],routes=[],bus=mainBus(p),n=p.settings.neutral?4:3,D=p.settings.depth;
@@ -1415,11 +1445,11 @@ for(const c of p.columns){let xx=c.x;for(const [w,type]of frameParts(c)){if(!w)c
   for(let slot=44;pending.length;slot+=7)
    communications.rows.push({c,slot,devices:pending.splice(0,railCapacityFor(p)),diagramOnly:true});
  }
- for(const {c,slot,devices} of communications.rows){
+ for(const {c,slot,devices,offsets} of groupIfmRows(p,communications)){
   const center=mainFrameX(c)+c.width/2,y=1900-(slot+ifmLayout.rowModules/2)*50;
   box('plate',c.id,center,y,281.5,DIN_PLATE_WIDTH,DIN_PLATE_HEIGHT,3,{communication:true});
   box('dinRail',c.id,center,y,280-DIN_RAIL_DEPTH/2,DIN_WIDTH,DIN_RAIL_HEIGHT,DIN_RAIL_DEPTH,{communication:true});
-  devices.forEach((d,i)=>box('ifm',c.id,center-DIN_WIDTH/2+ifmOffset(i)+ifmLayout.width/2,y,280-DIN_RAIL_DEPTH-ifmLayout.depth/2,
+  devices.forEach((d,i)=>box('ifm',c.id,center-DIN_WIDTH/2+offsets[i]+ifmLayout.width/2,y,280-DIN_RAIL_DEPTH-ifmLayout.depth/2,
    ifmLayout.width,ifmLayout.height,ifmLayout.depth,{deviceId:d.id,label:d.name}));
  }
  // Cable route envelopes are illustrative; electrical cable sizing is separate.
@@ -1763,12 +1793,14 @@ export function issues(p){const a=planRisers(p).problems;for(const s of sections
  if(p.settings.mainPosition==='bottom')a.push('Нижние главные шины: нужны дополнительные перегородки 2b; проверить нагрев аппаратов выше шин (B-8)');a.push('Стойкость при КЗ и комплект шинодержателей проверяются отдельно от токового подбора');a.push('Маршруты подключения к выводам аппаратов требуют монтажной привязки; отходящие перемычки и PE ещё не рассчитаны');return a;}
 function equipmentRows(p) {
  const rows=[];
+ const placement=ifmPlacement(p);
+ const grouped=groupIfmRows(p,placement,{supplies:true});
  const ifmSlots=new Map(),poses=new Map();
- if(p.devices.some(d=>hasIfmSelection(d,p))){
+ if(placement.rows.length){
   for(const a of placements(p))poses.set(a.d.id,a);
-  for(const {c,slot,devices} of ifmPlacement(p).rows){
+  for(const {c,slot,devices,offsets} of grouped){
    const y=1900-(slot+ifmLayout.rowModules/2)*50,left=mainFrameX(c)+c.width/2-DIN_WIDTH/2;
-   for(const [i,d] of devices.entries())ifmSlots.set(d.id,{x:left+ifmOffset(i)+ifmLayout.width/2,y});
+   for(const [i,d] of devices.entries())ifmSlots.set(d.id,{x:left+offsets[i]+ifmLayout.width/2,y});
   }
  }
  const ulpTerms=[];
@@ -1848,13 +1880,12 @@ function equipmentRows(p) {
   rows.push({ref:'SPC-TERMOD',name,summaryName:name,qty,unit:'упак.',position:ulpTerms.join(', '),key:'["article","SPC-TERMOD","упак."]',
    source:'Каталог CCB, PDF 21 и 92: '+ulpTerms.length+' IFM, по одному терминатору в свободный разъём ULP. Это не терминатор RS-485.'});
  }
- for(const {c,devices:modules} of ifmPlacement(p).rows)for(let start=0;start<modules.length;start+=ifmLayout.groupCapacity){
-  const devices=modules.slice(start,start+ifmLayout.groupCapacity);
-  const name='Линия питания IFM 24 В DC · '+devices.length+' мод., '+(devices.length*30)+' мА для IFM';
+ for(const {c,supplyGroups} of grouped)for(const ids of supplyGroups){
+  const name='Линия питания IFM 24 В DC · '+ids.length+' мод., '+(ids.length*30)+' мА для IFM';
   rows.push({ref:'Уточнить',name,summaryName:name,qty:1,unit:'цепь',position:c.id,source:'Общий источник допускается по расчёту. Ток IFM указан без нагрузок BSCM/5E и без резерва. Проверить питание и согласование групп.',
-   key:JSON.stringify(['ifm-power',c.id,devices.map(d=>d.id)]),orderConfirmed:false});
+   key:JSON.stringify(['ifm-power',c.id,ids]),orderConfirmed:false});
  }
- return rows.concat(smartEquipmentRows(p,ifmPlacement(p))).filter(row=>!isForeignBomRow(row));
+ return rows.concat(smartEquipmentRows(p,placement)).filter(row=>!isForeignBomRow(row));
 }
 
 function summaryEquipment(p) {

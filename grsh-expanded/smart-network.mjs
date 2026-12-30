@@ -1,7 +1,6 @@
 import {pmPlan} from './smart-pm.mjs';
 import {IO200} from './smart-io-selection.mjs';
 import {ifmSupply,IFM_GROUP_LIMIT} from './smart-column-ports.mjs';
-import {ifmGroup} from './layout-rules.mjs';
 import {planSmartPanels} from './smart-routing.mjs';
 import {autoAvrController,applyAvrNetwork} from './smart-avr.mjs';
 // Read-only signal overlay, NOT a wiring approval or a source for the order.
@@ -458,11 +457,13 @@ export function planSmartNetwork(project,schedule,mounting){
    if(seg.sources){
     for(const src of seg.sources)index.get(src.panelId).segmentIds.push(sid);
    }else p.segmentIds.push(sid);
+   // The jumper limit starts afresh on each segment and each physical rail.
+   // A previous segment on the same rail does not consume any of this group.
    let adjacent=1;
    for(const [j,{entry,n}] of chain.entries()){
     const next=chain[j+1]?.n??gw;
     const jumper=n.kind==='ifm'&&next.kind==='ifm'&&n.panelId===next.panelId&&n.railSlot===next.railSlot&&
-     n.railIndex+1===next.railIndex&&ifmGroup(n.railIndex)===ifmGroup(next.railIndex)&&adjacent<a.maxAdjacentIfm;
+     n.railIndex+1===next.railIndex&&adjacent<a.maxAdjacentIfm;
     if(columns&&n.kind==='ifm'){
      if(adjacent===1)seg.ifmGroups.push({panelId:n.panelId,railSlot:n.railSlot,nodeIds:[],supply:'24 В DC',supplyConfirmed:false});
      seg.ifmGroups.at(-1).nodeIds.push(n.id);
